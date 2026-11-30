@@ -29,6 +29,18 @@
  *  - Two emails of one conversation arrive between two looks. They add one to
  *    the count as one new entry, which shows the first email's lines.
  *
+ * A code email that nobody opens stays unread, and then every later email of
+ * its conversation is listed under its words. So once a code has been taken
+ * from a conversation, the background script has Gmail mark that conversation
+ * read, and the next email in it is listed under its own words. That takes
+ * the conversation out of Gmail's count, which the next look has to allow for.
+ *
+ * An entry's link opens the newest email. With Gmail's Conversation view off,
+ * opening it marks only that email read, and an older unread code in the
+ * conversation stays unread (measured on a real mailbox, November 2026). So
+ * for a conversation held up by an older email, that email is opened as well,
+ * when an earlier look saw it as the newest of its conversation.
+ *
  * It has no browser parts in it, so the tests can load it as well.
  */
 'use strict';
@@ -64,6 +76,35 @@
   }
 
   /**
+   * The address of a conversation in Gmail, from an entry's link. Only Gmail's
+   * own pages are accepted, and always over https.
+   */
+  function conversationLink(href) {
+    let url;
+    try {
+      url = new URL(href);
+    } catch {
+      return null;
+    }
+    if (!['http:', 'https:'].includes(url.protocol) || url.hostname !== 'mail.google.com' || url.port || url.username) return null;
+    url.protocol = 'https:';
+    return url.href;
+  }
+
+  /**
+   * The address of one email of a conversation: an entry's link, made to open
+   * the email with the given id instead of the newest one. Gmail uses the same
+   * number for an email in both places, written in decimal in the list's ids
+   * and in hex in its links.
+   */
+  function emailLink(link, id) {
+    const number = /^tag:gmail\.google\.com,2004:(\d{1,20})$/.exec(id || '');
+    const param = /([?&]message_id=)[0-9a-f]+(?=&|$)/i;
+    if (!link || !number || !param.test(link)) return null;
+    return conversationLink(link.replace(param, `$1${BigInt(number[1]).toString(16)}`));
+  }
+
+  /**
    * Gmail's list of unread mail as plain objects, or null when the text is
    * something else (a sign-in page, an error page).
    *
@@ -82,12 +123,14 @@
       const body = match[1];
       const author = inside(body, 'author');
       const at = Date.parse(field(body, 'issued') || field(body, 'modified'));
+      const href = /<link\b[^>]*\bhref\s*=\s*"([^"]*)"/i.exec(body);
       entries.push({
         id: field(body, 'id'),
         subject: field(body, 'title'),
         summary: field(body, 'summary'),
         from: field(author, 'name') || field(author, 'email'),
         at: Number.isFinite(at) ? at : null,
+        link: href ? conversationLink(unescapeXml(href[1])) : null,
       });
     }
     return { account: account ? account[0].toLowerCase() : null, count, entries };
@@ -117,13 +160,17 @@
    *
    * `known` is what earlier looks kept, { id, at, mark } for each entry seen.
    * `previous` is the look before this one, as returned in `look`.
+   * `cleared` is the entries, { id, mark }, whose conversations the extension
+   * had Gmail mark read. Each one that has left the list since `previous`
+   * took one off Gmail's count.
    *
    * Mail that is left alone comes back in `skipped` with a reason: 'older'
-   * when its conversation has an older unread email in it, 'early' when it
+   * when its conversation has an older unread email in it (with `olderLink`,
+   * the address of that email, when it is known), 'early' when it
    * was already there before anyone was watching, 'changed' when an entry
    * shows other first lines than a moment ago and no email arrived.
    */
-  function sortMail(feed, { now, maxAgeMs, known, previous }) {
+  function sortMail(feed, { now, maxAgeMs, known, previous, cleared = [] }) {
     const listed = [];
     for (const entry of feed.entries) {
       if (!entry.id || entry.at == null) continue;
@@ -138,9 +185,18 @@
     };
 
     const watched = previous && now - previous.now <= WATCH_GAP_MS ? previous : null;
-    const arrivals = watched ? listed.filter((item) => !watched.ids.includes(item.note.id)).length : 0;
+    // Entries new to the list since the last look. One whose email is older
+    // than that look is not new mail: Gmail shows 20 conversations, and it
+    // moved up into them because one above it left the list.
+    const arrivals = watched
+      ? listed.filter((item) => !watched.ids.includes(item.note.id) && item.entry.at >= watched.now - CLOCK_SLACK_MS).length
+      : 0;
+    // A conversation still listed under its words has not left, even with a new id.
+    const departed = watched
+      ? cleared.filter((gone) => watched.ids.includes(gone.id) && !look.ids.includes(gone.id) && !look.marks.includes(gone.mark)).length
+      : 0;
     const eachIsItsOwn = Boolean(watched) && feed.count != null && watched.count != null
-      && feed.count - watched.count === arrivals;
+      && feed.count - watched.count + departed === arrivals;
 
     const fresh = [];
     const skipped = [];
@@ -152,18 +208,25 @@
 
       const wordsSeenBefore = known.some((old) => old.mark === note.mark)
         || Boolean(watched && watched.marks.includes(note.mark));
+      const item = { note, from: entry.from, text, link: entry.link || null };
       if (wordsSeenBefore) {
-        skipped.push({ note, from: entry.from, reason: 'older' });
+        // The words are an older email's. When that email was listed before as
+        // the newest of its conversation, it was under its own id: the earliest
+        // entry seen with these words. Its link opens that email itself.
+        const first = known
+          .filter((old) => old.mark === note.mark && old.id !== note.id && Number.isFinite(old.at))
+          .sort((x, y) => x.at - y.at)[0];
+        skipped.push({ ...item, reason: 'older', olderLink: first ? emailLink(entry.link, first.id) : null });
       } else if (watched && watched.ids.includes(note.id)) {
         // No new email, and other first lines: an email in the conversation
         // was opened, or marked unread. The words can be any unread email's.
-        skipped.push({ note, from: entry.from, reason: 'changed' });
+        skipped.push({ ...item, reason: 'changed' });
       } else if (!watched || entry.at < watched.now - CLOCK_SLACK_MS) {
-        skipped.push({ note, from: entry.from, reason: 'early' });
+        skipped.push({ ...item, reason: 'early' });
       } else if (!eachIsItsOwn) {
-        skipped.push({ note, from: entry.from, reason: 'older' });
+        skipped.push({ ...item, reason: 'older' });
       } else {
-        fresh.push({ note, from: entry.from, text });
+        fresh.push(item);
       }
     }
     return { fresh, skipped, notes: listed.map((item) => item.note), look };

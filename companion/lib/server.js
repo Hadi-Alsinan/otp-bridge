@@ -669,12 +669,17 @@ function createCompanion(options) {
       const body = await readJson(req);
       const messages = Array.isArray(body.messages) ? body.messages.slice(0, MAX_MAIL_MESSAGES) : [];
       let codes = 0;
+      // Which emails held a code, in order. The extension has Gmail mark those
+      // conversations read, so the next code in them can be read.
+      const found = [];
       for (const message of messages) {
         const text = message && typeof message.text === 'string' ? message.text.slice(0, MAX_MESSAGE_CHARS) : '';
+        found.push(false);
         if (!text.trim()) continue;
         const from = typeof message.from === 'string' ? cleanLine(message.from, 40) : '';
         const outcome = acceptMessage(text, from ? `${from} (${MAIL_SERVICE})` : MAIL_SERVICE);
         if (!outcome.codeFound) continue;
+        found[found.length - 1] = true;
         codes += 1;
         if (!outcome.duplicate) note('code', `Code received from ${MAIL_SERVICE}.`);
       }
@@ -682,19 +687,28 @@ function createCompanion(options) {
       // here, or the user would only see nothing happen. The sender's name is
       // for the activity list, which is kept in memory; the log, which can be a
       // file, gets the line without it.
+      //
+      // For an email that joined a conversation with an older unread one, the
+      // extension sends the older email's words, and is told whether they hold
+      // a code. Nothing of them is kept.
       const skipped = Array.isArray(body.skipped) ? body.skipped.slice(0, MAX_MAIL_MESSAGES) : [];
+      const skippedFound = [];
       for (const item of skipped) {
         const from = item && typeof item.from === 'string' ? cleanLine(item.from, 40) : '';
         const reason = item && item.reason;
+        const words = item && typeof item.text === 'string' ? item.text.slice(0, MAX_MESSAGE_CHARS) : '';
+        const stale = reason === 'older' && !!words.trim() && !!extractOtp(words);
+        skippedFound.push(stale);
         const line = (name) => {
           const who = `An email${name ? ` from ${name}` : ''}`;
           if (reason === 'early') return `${who} was already in ${MAIL_SERVICE} before OTP Bridge began watching. It cannot tell whether ${MAIL_SERVICE} shows this email or an older one, so no code was read from it.`;
           if (reason === 'changed') return `${MAIL_SERVICE} now shows other first lines for a conversation${name ? ` with ${name}` : ''}, and no new email arrived. OTP Bridge cannot tell which email they are from, so no code was read from them.`;
-          return `${who} joined a ${MAIL_SERVICE} conversation that has an older unread email in it. ${MAIL_SERVICE} shows the older email's first lines there, so no code was read from it.`;
+          const joined = `${who} joined a ${MAIL_SERVICE} conversation that has an older unread email in it. ${MAIL_SERVICE} shows the older email's first lines there, so no code was read from it.`;
+          return stale ? `${joined} OTP Bridge is having ${MAIL_SERVICE} mark that conversation read, so the next code in it can be read. Ask for a new one.` : joined;
         };
         note('info', line(from), line(''));
       }
-      sendJson(res, 200, { ok: true, codes });
+      sendJson(res, 200, { ok: true, codes, found, skippedFound });
       return;
     }
 

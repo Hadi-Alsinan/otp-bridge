@@ -241,7 +241,8 @@ test('mail read by the browser extension becomes a code that names its sender', 
     'not a message',
   ]);
   assert.equal(answer.status, 200);
-  assert.deepEqual(answer.json, { ok: true, codes: 1 });
+  // Which of them held a code, in order: the extension has those conversations marked read.
+  assert.deepEqual(answer.json, { ok: true, codes: 1, found: [true, false, false, false], skippedFound: [] });
 
   const state = (await request(port, { path: '/api/state', headers: bearer })).json;
   assert.equal(state.codes.length, 1);
@@ -252,12 +253,12 @@ test('mail read by the browser extension becomes a code that names its sender', 
   assert.equal(state.phone.received, 0, 'mail is not counted as coming from the phone');
 
   // A message with no name on it, and the same code again.
-  assert.deepEqual((await post([{ text: 'Your Northwind code is 482913' }])).json, { ok: true, codes: 1 });
-  assert.deepEqual((await post([{ text: 'Your Northwind code is 771204' }])).json, { ok: true, codes: 1 });
+  assert.deepEqual((await post([{ text: 'Your Northwind code is 482913' }])).json, { ok: true, codes: 1, found: [true], skippedFound: [] });
+  assert.deepEqual((await post([{ text: 'Your Northwind code is 771204' }])).json, { ok: true, codes: 1, found: [true], skippedFound: [] });
   const codes = (await request(port, { path: '/api/codes', headers: bearer })).json.codes;
   assert.deepEqual(codes.map((c) => [c.code, c.sender]), [['771204', 'Gmail'], ['482913', 'GitHub (Gmail)']]);
 
-  assert.deepEqual((await post(undefined)).json, { ok: true, codes: 0 });
+  assert.deepEqual((await post(undefined)).json, { ok: true, codes: 0, found: [], skippedFound: [] });
   assert.equal((await post([{ text: 'Your code is 111111' }], {})).status, 401, 'not without the token');
 });
 
@@ -271,7 +272,7 @@ test('mail the extension could not read a code from safely is reported, with the
     headers: bearer,
     body: { messages: [], skipped: [{ from: 'noreply', reason: 'older' }, { reason: 'early' }, 'nonsense', { from: 'noreply', reason: 'changed' }] },
   });
-  assert.deepEqual(answer.json, { ok: true, codes: 0 });
+  assert.deepEqual(answer.json, { ok: true, codes: 0, found: [], skippedFound: [false, false, false, false] });
   const state = (await request(port, { path: '/api/state', headers: bearer })).json;
   assert.equal(state.codes.length, 0);
   const lines = state.activity.map((a) => a.text).reverse();
@@ -286,6 +287,39 @@ test('mail the extension could not read a code from safely is reported, with the
   // The log can be a file on disk. It gets the same lines without the sender's name.
   assert.equal(logged.filter((line) => /no code was read/.test(line)).length, 4);
   assert.deepEqual(logged.filter((line) => /noreply/.test(line)), []);
+});
+
+test('the words of an older unread email are checked for a code, and nothing of them is kept', async (t) => {
+  const logged = [];
+  const { app, port } = await start({ options: { log: (line) => logged.push(line) } });
+  t.after(() => app.close());
+  const stale = 'Your Contoso sign-in code\nUse 906173 to sign in. It expires in 10 minutes.';
+  const answer = await request(port, {
+    method: 'POST',
+    path: '/api/mail',
+    headers: bearer,
+    body: {
+      messages: [],
+      skipped: [
+        { from: 'noreply', reason: 'older', text: stale },
+        { from: 'A friend', reason: 'older', text: 'Lunch?\nShall we meet at 12 tomorrow' },
+        { reason: 'early', text: stale },                // only an older email's conversation is marked read
+        { reason: 'older', text: 42 },
+      ],
+    },
+  });
+  assert.deepEqual(answer.json, { ok: true, codes: 0, found: [], skippedFound: [true, false, false, false] });
+
+  const state = (await request(port, { path: '/api/state', headers: bearer })).json;
+  assert.equal(state.codes.length, 0, 'an older code is never offered');
+  const lines = state.activity.map((a) => a.text).reverse();
+  assert.equal(lines[0], 'An email from noreply joined a Gmail conversation that has an older unread email in it. '
+    + "Gmail shows the older email's first lines there, so no code was read from it. "
+    + 'OTP Bridge is having Gmail mark that conversation read, so the next code in it can be read. Ask for a new one.');
+  assert.doesNotMatch(lines[1], /mark that conversation read/);
+  assert.doesNotMatch(lines[2], /mark that conversation read/);
+  assert.deepEqual(logged.filter((line) => /906173|Contoso|Lunch/.test(line)), [], 'the words are not written anywhere');
+  assert.ok(!JSON.stringify(state).includes('906173'));
 });
 
 test('an empty or oversized message is refused', async (t) => {

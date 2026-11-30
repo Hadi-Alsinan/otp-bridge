@@ -193,6 +193,13 @@ async function handleStatus() {
 // waits for a code, and what is new in it goes to the companion on this
 // computer, which finds the code. Nothing of the mail is stored here: only
 // which entries were listed, when, and a mark that stands for their words.
+//
+// A conversation that a code was taken from, or whose next code could not be
+// read because an older code in it is unread, is opened in Gmail in a tab in
+// the background, and the tab is closed again once Gmail has marked it read.
+// Otherwise the code email nobody opened would hide the next code in it. With
+// Gmail's Conversation view off, opening marks only the email opened, so the
+// older code is opened first when its address is known, then the newest.
 
 const MAIL_ORIGIN = 'https://mail.google.com';
 const MAIL_ACCESS = { origins: [`${MAIL_ORIGIN}/*`] };
@@ -201,6 +208,11 @@ const MAIL_QUICK_MS = 4000;                // how often to look while a code is 
 const MAIL_QUICK_FOR_MS = 3 * 60 * 1000;   // after this long without a break, look less often
 const MAIL_SLOW_MS = 15000;
 const MAIL_SEEN_MAX = 2000;                // entries remembered: an earlier email is only recognised while it is one of them
+const MAIL_CLEAR_CHECK_MS = 2000;          // how often to ask Gmail whether an opened conversation is read yet
+const MAIL_CLEAR_CHECKS = 15;              // and how many times, before the tab is closed anyway
+const MAIL_CLEAR_MOVE_ON = 5;              // checks before the next email of a conversation is opened anyway
+const MAIL_CLEAR_AT_ONCE = 3;              // tabs open at the same time, at most
+const MAIL_CLEAR_FORGET_MS = 2 * 60 * 1000;
 
 let mailLook = null;         // the look in progress; pages that wait together share it
 let mailLookedAt = 0;
@@ -208,6 +220,7 @@ let mailWantedAt = 0;        // when a page last waited for a code
 let mailWaitingSince = 0;    // when the current stretch of waiting began
 let mailAccounts = { count: MAIL_MAX_ACCOUNTS, at: 0 };
 const mailPrevious = new Map();   // account -> what its list looked like at the last look
+const mailCleared = new Map();    // account -> entries opened to be marked read, until they leave the list
 
 async function mailSwitchedOn() {
   const { mail } = await api.storage.local.get('mail');
@@ -278,34 +291,107 @@ async function lookAtMail(pairing) {
   const looks = [];
   boxes.forEach((box, index) => {
     const key = box.feed.account || `#${index}`;
-    const sorted = Mail.sortMail(box.feed, { now: box.now, maxAgeMs: FRESH_MS, known, previous: mailPrevious.get(key) });
-    fresh.push(...sorted.fresh);
-    skipped.push(...sorted.skipped);
+    const sorted = Mail.sortMail(box.feed, {
+      now: box.now, maxAgeMs: FRESH_MS, known, previous: mailPrevious.get(key), cleared: mailCleared.get(key) || [],
+    });
+    const where = { key, index };
+    fresh.push(...sorted.fresh.map((item) => ({ ...item, ...where })));
+    skipped.push(...sorted.skipped.map((item) => ({ ...item, ...where })));
     notes.push(...sorted.notes);
     looks.push([key, sorted.look]);
   });
+  let toClear = [];
   if ((fresh.length || skipped.length) && pairing) {
     const answer = await call(pairing, '/api/mail', {
       method: 'POST',
       body: {
         messages: fresh.map(({ from, text }) => ({ from, text })),
-        // Mail whose code could not be read safely. The companion says why on the dashboard.
-        skipped: skipped.map(({ from, reason }) => ({ from, reason })),
+        // Mail whose code could not be read safely. The companion says why on
+        // the dashboard. The words go along only for a conversation that may be
+        // marked read: the companion says whether they hold a code, and keeps nothing of them.
+        skipped: skipped.map(({ from, reason, text, link }) => (reason === 'older' && link ? { from, reason, text } : { from, reason })),
       },
     });
     // Not handed over (the companion is not running): nothing is remembered,
     // so the next look sees the same mail against the same earlier look.
     if (answer.ok !== true) return { accounts: boxes.map((box) => box.feed.account).filter(Boolean), problem };
+    const found = Array.isArray(answer.found) ? answer.found : [];
+    const skippedFound = Array.isArray(answer.skippedFound) ? answer.skippedFound : [];
+    toClear = [
+      ...fresh.filter((item, i) => found[i] === true),
+      ...skipped.filter((item, i) => item.reason === 'older' && skippedFound[i] === true),
+    ].filter((item) => item.link);
   }
   // Everything listed is remembered: an entry is not looked at twice, its
   // words are known the next time, and this look is what the next is compared with.
-  for (const [key, look] of looks) mailPrevious.set(key, look);
+  for (const [key, look] of looks) {
+    mailPrevious.set(key, look);
+    // An entry opened to be marked read has been allowed for once it has left the list.
+    const waiting = (mailCleared.get(key) || [])
+      .filter((gone) => look.ids.includes(gone.id) && Date.now() - gone.since < MAIL_CLEAR_FORGET_MS);
+    if (waiting.length) mailCleared.set(key, waiting);
+    else mailCleared.delete(key);
+  }
   const same = (x, y) => x.id === y.id && x.at === y.at && x.mark === y.mark;
   if (notes.some((note) => !known.some((old) => same(old, note)))) {
     const merged = [...known.filter((old) => !notes.some((note) => same(old, note))), ...notes];
     await api.storage.local.set({ mailSeen: merged.slice(-MAIL_SEEN_MAX) });
   }
+  for (const item of toClear) clearConversation(item);
   return { accounts: boxes.map((box) => box.feed.account).filter(Boolean), problem };
+}
+
+const mailClearing = new Set();   // entries whose conversation is open in a tab right now
+
+/**
+ * Opens a conversation in Gmail in a tab in the background, so that Gmail
+ * marks it read, and closes the tab once the conversation has left the list
+ * of unread mail. The tab is not brought to the front.
+ */
+function clearConversation({ key, index, note, text, link, olderLink }) {
+  if (mailClearing.has(note.id) || mailClearing.size >= MAIL_CLEAR_AT_ONCE) return;
+  mailClearing.add(note.id);
+  // Noted before the tab opens: the look that sees it gone must allow for it.
+  const others = (mailCleared.get(key) || []).filter((gone) => gone.id !== note.id);
+  mailCleared.set(key, [...others, { id: note.id, mark: note.mark, since: Date.now() }]);
+  // The older email whose words Gmail shows first, then the newest.
+  const links = [olderLink, link].filter((address, i, all) => address && all.indexOf(address) === i);
+  markRead(links, note.id, index, text).finally(() => mailClearing.delete(note.id));
+}
+
+/** The words an entry is listed under, put together as the sorting does. */
+const wordsOf = (entry) => [entry.subject, entry.summary].filter(Boolean).join('\n');
+
+async function markRead(links, id, index, text) {
+  let tab = null;
+  try {
+    let next = 0;
+    let words = text;
+    let openedAt = 0;
+    tab = await api.tabs.create({ url: links[next], active: false });
+    for (let check = 0; check < MAIL_CLEAR_CHECKS; check += 1) {
+      await new Promise((resolve) => setTimeout(resolve, MAIL_CLEAR_CHECK_MS));
+      // Asked of the browser each time: it keeps the background script awake,
+      // and says whether the user closed the tab.
+      await api.tabs.get(tab.id);
+      const box = await readMailbox(index);
+      if (!box.feed) continue;
+      const listed = box.feed.entries.find((entry) => entry.id === id);
+      if (!listed) break;
+      // Gmail lists the conversation under other words once the email that was
+      // opened is read. Then the next one is opened, or after a while anyway.
+      if (next + 1 < links.length && (wordsOf(listed) !== words || check - openedAt >= MAIL_CLEAR_MOVE_ON)) {
+        next += 1;
+        words = wordsOf(listed);
+        openedAt = check + 1;
+        await api.tabs.update(tab.id, { url: links[next] });
+      }
+    }
+  } catch {
+    // The tab could not be opened, or was closed: the conversation stays as it was.
+  } finally {
+    if (tab && tab.id != null) await Promise.resolve(api.tabs.remove(tab.id)).catch(() => {});
+  }
 }
 
 function startLook(pairing) {
@@ -318,13 +404,31 @@ function startLook(pairing) {
   return mailLook;
 }
 
-/** Looks again if it is time. Every page that waits calls this once a second. */
-function lookIfDue(pairing) {
+/**
+ * Looks again if it is time. Every page that waits for a code calls this once
+ * a second; a sign-in form, which has no code field yet, every few seconds.
+ */
+function lookIfDue(pairing, codeField = true) {
   const now = Date.now();
-  if (now - mailWantedAt > 30000) mailWaitingSince = now;   // nobody was waiting: a new stretch begins
-  mailWantedAt = now;
-  const every = now - mailWaitingSince < MAIL_QUICK_FOR_MS ? MAIL_QUICK_MS : MAIL_SLOW_MS;
+  let every = MAIL_SLOW_MS;
+  if (codeField) {
+    if (now - mailWantedAt > 30000) mailWaitingSince = now;   // nobody was waiting: a new stretch begins
+    mailWantedAt = now;
+    every = now - mailWaitingSince < MAIL_QUICK_FOR_MS ? MAIL_QUICK_MS : MAIL_SLOW_MS;
+  }
   if (!mailLook && now - mailLookedAt >= every) startLook(pairing);
+}
+
+/**
+ * A page shows a password field. Many sites email the code as soon as the
+ * password is sent, before the code field shows, and an email is only
+ * trusted when the mailbox was looked at shortly before it arrived.
+ */
+async function handleSignIn() {
+  const pairing = await getPairing();
+  if (!pairing) return { ok: false, error: 'unpaired' };
+  lookIfDue(pairing, false);
+  return { ok: true };
 }
 
 /** Watches the mailbox for as long as a page waits for a code. Returns the way to stop. */
@@ -347,6 +451,7 @@ async function handleMailSet(message) {
   if (message.on !== true) {
     mailAccounts = { count: MAIL_MAX_ACCOUNTS, at: 0 };
     mailPrevious.clear();
+    mailCleared.clear();
   }
   return { ok: true };
 }
@@ -362,6 +467,7 @@ async function handleMessage(message, sender) {
   switch (message.type) {
     // From content scripts on web pages.
     case 'poll': return handlePoll(message);
+    case 'sign-in': return handleSignIn();
     case 'used': return handleUsed(message);
     case 'pair-offer': return handlePairOffer(message, sender);
     // From the extension's own popup only.

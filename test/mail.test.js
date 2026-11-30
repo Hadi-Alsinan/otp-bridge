@@ -56,8 +56,8 @@ ${entries.join('\n')}
 }
 
 /** One look at a list, as the background script takes it. */
-function look(xml, { now = NOW, known = [], previous } = {}) {
-  return sortMail(parseFeed(xml), { now, maxAgeMs: 3 * MINUTE, known, previous });
+function look(xml, { now = NOW, known = [], previous, cleared } = {}) {
+  return sortMail(parseFeed(xml), { now, maxAgeMs: 3 * MINUTE, known, previous, cleared });
 }
 
 const subjects = (items) => items.map((item) => (item.text || '').split('\n')[0] || item.from);
@@ -76,9 +76,21 @@ test('the list of unread mail is read into messages', () => {
     summary: "Use 482913 to sign in. It's valid for 10 minutes & one use.",
     from: 'GitHub',
     at: NOW - 20 * SECOND,
+    link: `https://mail.google.com/mail/u/0?account_id=me@example.com&message_id=${(1700000000000000001n).toString(16)}&view=conv&extsrc=atom`,
   });
   assert.equal(parsed.entries[1].subject, 'Weekly <digest>');
   assert.equal(parsed.entries[1].from, 'news@example.com', 'the address stands in for a missing name');
+});
+
+test('a conversation\'s link is kept only when it leads to Gmail itself, and always over https', () => {
+  const linked = (href) => parseFeed(feed('me@example.com', [entry({ subject: 'Your code', summary: 'Use 482913.' })])
+    .replace(/href="https:\/\/mail\.google\.com\/mail\/u\/0\?[^"]*"/, `href="${href}"`)).entries[0].link;
+  assert.equal(linked('http://mail.google.com/mail?account_id=me@example.com&amp;message_id=18c2&amp;view=conv&amp;extsrc=atom'),
+    'https://mail.google.com/mail?account_id=me@example.com&message_id=18c2&view=conv&extsrc=atom');
+  for (const href of ['https://mail.google.com.example.net/mail', 'https://example.net/?https://mail.google.com/',
+    'javascript:alert(1)', 'https://mail.google.com:8443/mail', 'https://someone@mail.google.com/mail', 'mail/u/0', '']) {
+    assert.equal(linked(href), null, href);
+  }
 });
 
 test('a page that is not the list is told apart from an empty mailbox', () => {
@@ -110,6 +122,22 @@ test('an email that starts a conversation of its own, seen arriving, is passed o
   // Looked at once, the same entries are not brought up again.
   const again = look(feed('me@example.com', []), { known: after.notes, previous: after.look });
   assert.deepEqual([again.fresh, again.skipped], [[], []]);
+});
+
+test('an email held up by an older one that was seen as the newest carries the older email\'s own address', () => {
+  const words = { from: 'noreply', subject: 'Your Contoso sign-in code', summary: 'Use 906173 to sign in.' };
+  const older = entry({ ...words, number: '1700000000000000001', at: NOW - 40 * MINUTE });
+  const first = look(feed('me@example.com', [older]), { now: NOW - 5 * SECOND });
+  const joined = feed('me@example.com', [entry({ ...words, number: '1700000000000000002', at: NOW - 2 * SECOND })]);
+  const [held] = look(joined, { known: first.notes, previous: first.look }).skipped;
+  assert.equal(held.reason, 'older');
+  assert.match(held.link, new RegExp(`[?&]message_id=${(1700000000000000002n).toString(16)}&`), 'the list links to the newest email');
+  assert.equal(held.olderLink, held.link.replace((1700000000000000002n).toString(16), (1700000000000000001n).toString(16)));
+
+  // Never seen as the newest of its conversation: its address is not known.
+  const [unknown] = look(joined, { known: [], previous: first.look }).skipped;
+  assert.equal(unknown.reason, 'older');
+  assert.equal(unknown.olderLink, null);
 });
 
 test('an email that joins a conversation with an older unread email is never read as the new one', () => {
@@ -190,6 +218,53 @@ test('an entry whose words change later is not taken for new mail', () => {
   assert.deepEqual(after.skipped.map((s) => s.reason), ['changed']);
 });
 
+test('once a conversation the extension had marked read has left the list, the count allows for it', () => {
+  // Gmail shows 20 conversations of the 35 that are unread.
+  const others = Array.from({ length: 19 }, (_, i) => entry({ subject: `Newsletter ${i}`, summary: 'No numbers here', at: NOW - HOUR }));
+  const twentieth = entry({ subject: 'Older newsletter', summary: 'No numbers here either', at: NOW - 2 * HOUR });
+  const words = { from: 'noreply', subject: 'Your Contoso sign-in code' };
+  const first = entry({ ...words, summary: 'Use 906173 to sign in.', at: NOW - 10 * SECOND });
+  const before = look(feed('me@example.com', [...others, twentieth], 35), { now: NOW - 14 * SECOND });
+  const seen = look(feed('me@example.com', [first, ...others], 36), { now: NOW - 9 * SECOND, known: before.notes, previous: before.look });
+  assert.deepEqual(subjects(seen.fresh), ['Your Contoso sign-in code']);
+  assert.match(seen.fresh[0].link, /^https:\/\/mail\.google\.com\//, 'it comes with the way to open its conversation');
+
+  const known = [...before.notes, ...seen.notes];
+  const cleared = [{ id: seen.fresh[0].note.id, mark: seen.fresh[0].note.mark }];
+  const next = (list, options = {}) => look(list, { now: NOW + 5 * SECOND, known, previous: seen.look, ...options });
+
+  // Gmail has marked the conversation read, and the next code joins it. With
+  // nothing unread in front of it, the list shows the new email's own words.
+  const own = feed('me@example.com', [entry({ ...words, summary: 'Use 271828 to sign in.', at: NOW }), ...others], 36);
+  assert.deepEqual(next(own, { cleared }).fresh.map((item) => item.text), ['Your Contoso sign-in code\nUse 271828 to sign in.']);
+  // Not knowing it had the conversation marked read, the count would not add up.
+  assert.deepEqual(next(own).skipped.map((item) => item.reason), ['older']);
+
+  // Gmail has marked it read, and another service's code begins a conversation.
+  const other = feed('me@example.com', [entry({ from: 'Fabrikam', subject: 'Your Fabrikam code', summary: 'Use 314159 to sign in.', at: NOW }), ...others], 36);
+  assert.deepEqual(subjects(next(other, { cleared }).fresh), ['Your Fabrikam code']);
+
+  // Not yet marked read when the next code joined: the conversation is still
+  // listed, under a new id and its old words. It has not left.
+  const joined = feed('me@example.com', [entry({ ...words, summary: 'Use 906173 to sign in.', at: NOW }), ...others], 36);
+  assert.deepEqual(next(joined, { cleared }).skipped.map((item) => item.reason), ['older']);
+});
+
+test('conversations that move up into the list when others leave it are not taken for new mail', () => {
+  const others = Array.from({ length: 18 }, (_, i) => entry({ subject: `Newsletter ${i}`, summary: 'No numbers here', at: NOW - HOUR }));
+  const below = entry({ subject: 'Older newsletter', summary: 'No numbers here either', at: NOW - 2 * HOUR });
+  const one = entry({ from: 'Fabrikam', subject: 'Your Fabrikam code', summary: 'Use 314159 to sign in.', at: NOW - 20 * SECOND });
+  const two = entry({ from: 'Northwind', subject: 'Your Northwind code', summary: 'Use 482913 to sign in.', at: NOW - 20 * SECOND });
+  const before = look(feed('me@example.com', [one, two, ...others], 37), { now: NOW - 4 * SECOND });
+  const cleared = before.notes.slice(0, 2).map(({ id, mark }) => ({ id, mark }));   // Fabrikam's and Northwind's
+
+  // Both were marked read, which let an older conversation up into the 20, and a new code arrived.
+  const code = entry({ from: 'Contoso', subject: 'Your Contoso code', summary: 'Use 271828 to sign in.', at: NOW - 1 * SECOND });
+  const after = look(feed('me@example.com', [code, ...others, below], 36), { known: before.notes, previous: before.look, cleared });
+  assert.deepEqual(subjects(after.fresh), ['Your Contoso code']);
+  assert.deepEqual(after.skipped, [], 'the older conversation is not new mail, and has no code in it');
+});
+
 // --- the background script, with the browser played by stand-ins ---------------
 
 const PAIRING = { baseUrl: 'http://127.0.0.1:4812', token: 'k'.repeat(32) };
@@ -198,7 +273,7 @@ const PAIRING = { baseUrl: 'http://127.0.0.1:4812', token: 'k'.repeat(32) };
  * Loads the extension's background script the way the browser does, with
  * stand-ins for the browser, Gmail and the companion.
  */
-function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, companionUp = true } = {}) {
+function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, companionUp = true, tabs = false } = {}) {
   const world = {
     clock: NOW,
     storage: { pairing: PAIRING, ...(mailOn == null ? {} : { mail: { on: mailOn } }) },
@@ -207,6 +282,8 @@ function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, compani
     companionUp,
     gmailRequests: [],
     posted: [],             // what reached the companion as mail
+    tabs: [],               // tabs the extension opened, and whether they are still open
+    onTabOpened: null,      // what Gmail does when a conversation is opened in one
     releaseCodes: null,
     listener: null,
   };
@@ -231,8 +308,17 @@ function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, compani
     const json = (data) => ({ status: 200, ok: true, json: async () => data });
     if (address.pathname === '/api/mail') {
       if (!world.companionUp) throw new TypeError('Failed to fetch');
-      world.posted.push(JSON.parse(options.body));
-      return json({ ok: true, codes: 1 });
+      const body = JSON.parse(options.body);
+      world.posted.push(body);
+      // The companion's parser, played by a six-digit number.
+      const hasCode = (text) => typeof text === 'string' && /\d{6}/.test(text);
+      const found = body.messages.map((m) => hasCode(m.text));
+      return json({
+        ok: true,
+        codes: found.filter(Boolean).length,
+        found,
+        skippedFound: body.skipped.map((m) => m.reason === 'older' && hasCode(m.text)),
+      });
     }
     if (address.pathname === '/api/codes') {
       // A page waiting for a code: the companion answers when the test lets it.
@@ -266,6 +352,30 @@ function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, compani
       },
     },
   };
+  if (tabs) {
+    const find = (id) => {
+      const tab = world.tabs.find((t) => t.id === id && t.open);
+      if (!tab) throw new Error(`No tab with id: ${id}.`);
+      return tab;
+    };
+    chrome.tabs = {
+      async create({ url, active }) {
+        const tab = { id: world.tabs.length + 1, url, visited: [url], active, open: true };
+        world.tabs.push(tab);
+        if (world.onTabOpened) world.onTabOpened(tab, url);
+        return { id: tab.id };
+      },
+      async update(id, { url }) {
+        const tab = find(id);
+        tab.url = url;
+        tab.visited.push(url);
+        if (world.onTabOpened) world.onTabOpened(tab, url);
+        return { id: tab.id };
+      },
+      async get(id) { return { id: find(id).id }; },
+      async remove(id) { find(id).open = false; },
+    };
+  }
 
   const context = vm.createContext({
     chrome,
@@ -416,10 +526,48 @@ test('a new email in a conversation with an older unread one: no code is offered
   // The next one joins the conversation: a new id and time, the old words, and no conversation more.
   world.mailboxes[0] = feed('me@example.com', [codeMail(world, words)]);
   await world.look();
-  assert.deepEqual(world.posted, [{ messages: [], skipped: [{ from: 'noreply', reason: 'older' }] }]);
+  // The words that Gmail shows go along, so the companion can say whether they hold a code.
+  assert.deepEqual(world.posted, [{ messages: [], skipped: [{ from: 'noreply', reason: 'older', text: 'Your Contoso sign-in code\nUse 906173 to sign in.' }] }]);
 
   await world.look();
   assert.equal(world.posted.length, 1, 'said once, not at every look');
+});
+
+test('a sign-in form has the mailbox looked at now and then, so a code emailed before the code field shows is read', async () => {
+  const world = loadBackground({ mailboxes: { 0: feed('me@example.com', [], 1) } });
+  const looks = () => world.gmailRequests.filter((r) => r.path === '/mail/u/0/feed/atom').length;
+  const signIn = async () => {
+    assert.deepEqual(await world.send({ type: 'sign-in' }), { ok: true });
+    await world.settle();
+  };
+  await signIn();
+  assert.equal(looks(), 1, 'looked at as soon as the form shows');
+  world.clock += 5 * SECOND;
+  await signIn();
+  assert.equal(looks(), 1, 'not every few seconds, as for a code field');
+  world.clock += 11 * SECOND;
+  await signIn();
+  assert.equal(looks(), 2);
+  assert.deepEqual(world.posted, []);
+
+  // The password is sent. The site emails the code at once, and the code
+  // field shows a moment later.
+  world.mailboxes[0] = feed('me@example.com', [codeMail(world)], 2);
+  await world.look();
+  assert.deepEqual(world.posted, [{ messages: [{ from: 'GitHub', text: 'Your sign-in code\nUse 482913 to sign in.' }], skipped: [] }]);
+});
+
+test('a sign-in form without the switch on, or before the extension is connected, leaves Gmail alone', async () => {
+  const off = loadBackground({ mailOn: false, mailboxes: { 0: feed('me@example.com', []) } });
+  await off.send({ type: 'sign-in' });
+  await off.settle();
+  assert.deepEqual(off.gmailRequests, []);
+
+  const unpaired = loadBackground({ mailboxes: { 0: feed('me@example.com', []) } });
+  delete unpaired.storage.pairing;
+  assert.deepEqual(await unpaired.send({ type: 'sign-in' }), { ok: false, error: 'unpaired' });
+  await unpaired.settle();
+  assert.deepEqual(unpaired.gmailRequests, []);
 });
 
 test('mail that was already there when the watching began is not trusted', async () => {
@@ -469,4 +617,136 @@ test('only the extension\'s own popup can ask about Gmail or switch it', async (
   assert.deepEqual(await world.send({ type: 'mail-set', on: true }, { ownPage: true }), { ok: true });
   assert.equal(world.storage.mail.on, true);
   assert.equal((await world.send({ type: 'mail-status' }, { ownPage: true })).on, true);
+});
+
+/** Waits, by the real clock, until something is true. */
+async function until(check, what, ms = 6000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) assert.fail(`still waiting: ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+test('a conversation a code was taken from is opened in a tab in the background, and the tab is closed once Gmail has marked it read', async () => {
+  const words = { from: 'noreply', subject: 'Your Contoso sign-in code' };
+  const world = loadBackground({ tabs: true, mailboxes: { 0: feed('me@example.com', [], 4) } });
+  await world.look();
+
+  world.mailboxes[0] = feed('me@example.com', [codeMail(world, { ...words, summary: 'Use 906173 to sign in.' })], 5);
+  // Opening a conversation in Gmail marks it read, and it leaves the list.
+  world.onTabOpened = () => { world.mailboxes[0] = feed('me@example.com', [], 4); };
+  await world.look();
+  assert.deepEqual(world.posted[0].messages.map((m) => m.text), ['Your Contoso sign-in code\nUse 906173 to sign in.']);
+  assert.equal(world.tabs.length, 1);
+  assert.match(world.tabs[0].url, /^https:\/\/mail\.google\.com\/mail\/u\/0\?account_id=me@example\.com&message_id=[0-9a-f]+&view=conv&extsrc=atom$/);
+  assert.equal(world.tabs[0].active, false, 'the tab is not brought to the front');
+  await until(() => !world.tabs[0].open, 'the tab to be closed');
+
+  // The next code joins the conversation. Nothing in it is unread now, so
+  // Gmail lists it under its own words, and it is passed on.
+  world.mailboxes[0] = feed('me@example.com', [codeMail(world, { ...words, summary: 'Use 271828 to sign in.' })], 5);
+  await world.look();
+  assert.equal(world.posted.length, 2);
+  assert.deepEqual(world.posted[1], { messages: [{ from: 'noreply', text: 'Your Contoso sign-in code\nUse 271828 to sign in.' }], skipped: [] });
+  await until(() => world.tabs.length === 2 && !world.tabs[1].open, 'the second tab to be closed');
+});
+
+test('an email hidden behind an older unread code: that conversation is marked read, so the next code in it is read', async () => {
+  const words = { from: 'noreply', subject: 'Your Contoso sign-in code', summary: 'Use 906173 to sign in.' };
+  const world = loadBackground({ tabs: true, mailboxes: { 0: feed('me@example.com', [entry({ ...words, at: NOW - 9 * HOUR })], 3) } });
+  await world.look();
+
+  // This morning's code was never opened. The next one joins its conversation.
+  world.mailboxes[0] = feed('me@example.com', [codeMail(world, words)], 3);
+  world.onTabOpened = () => { world.mailboxes[0] = feed('me@example.com', [], 2); };
+  await world.look();
+  assert.deepEqual(world.posted[0].messages, [], 'the morning\'s code is not offered');
+  assert.deepEqual(world.posted[0].skipped.map((s) => s.reason), ['older']);
+  assert.equal(world.tabs.length, 1);
+  await until(() => !world.tabs[0].open, 'the tab to be closed');
+
+  world.mailboxes[0] = feed('me@example.com', [codeMail(world, { ...words, summary: 'Use 271828 to sign in.' })], 3);
+  await world.look();
+  assert.deepEqual(world.posted[1].messages.map((m) => m.text), ['Your Contoso sign-in code\nUse 271828 to sign in.']);
+  await until(() => world.tabs.length === 2 && !world.tabs[1].open, 'the second tab to be closed');
+});
+
+test('with Conversation view off, the older code is opened first and then the newest, so the whole conversation is read', async () => {
+  // What happened on 26 November 2026: a code that nobody took stayed unread.
+  // The next code joined its conversation. Gmail, with Conversation view off,
+  // marks only the email that is opened, and the list links to the newest.
+  const words = { from: 'noreply', subject: 'Your Contoso sign-in code' };
+  const emails = [
+    { number: '1700000000000000001', summary: 'Use 906173 to sign in.', at: NOW - 30 * MINUTE },
+    { number: '1700000000000000002', summary: 'Use 271828 to sign in.', at: NOW + 8 * SECOND },
+  ];
+  const read = new Set();
+  let arrived = 1;
+  const gmail = () => {
+    const unread = emails.slice(0, arrived).filter((email) => !read.has(email.number));
+    const newest = emails[arrived - 1];
+    world.mailboxes[0] = unread.length
+      ? feed('me@example.com', [entry({ ...words, number: newest.number, at: newest.at, summary: unread[0].summary })], 3)
+      : feed('me@example.com', [], 2);
+  };
+  const world = loadBackground({ tabs: true });
+  gmail();
+  await world.look();
+  assert.deepEqual(world.posted, [], 'the first code is too old to offer; it is only noted');
+
+  arrived = 2;
+  gmail();
+  world.onTabOpened = (tab, url) => {
+    read.add(BigInt(`0x${/[?&]message_id=([0-9a-f]+)/.exec(url)[1]}`).toString());
+    gmail();
+  };
+  await world.look();
+  assert.deepEqual(world.posted[0].skipped.map((s) => s.reason), ['older']);
+  assert.equal(world.tabs.length, 1, 'one tab for the conversation');
+  await until(() => !world.tabs[0].open, 'the tab to be closed', 9000);
+  const opened = world.tabs[0].visited.map((url) => /[?&]message_id=([0-9a-f]+)/.exec(url)[1]);
+  assert.deepEqual(opened, [(1700000000000000001n).toString(16), (1700000000000000002n).toString(16)], 'the older email first, then the newest');
+  assert.deepEqual([...read], ['1700000000000000001', '1700000000000000002']);
+
+  // Nothing in the conversation is unread now. The next code is its own.
+  emails.push({ number: '1700000000000000003', summary: 'Use 314159 to sign in.', at: world.clock + 8 * SECOND });
+  arrived = 3;
+  gmail();
+  world.onTabOpened = (tab, url) => { read.add(BigInt(`0x${/[?&]message_id=([0-9a-f]+)/.exec(url)[1]}`).toString()); gmail(); };
+  await world.look();
+  await world.look();
+  assert.deepEqual(world.posted.flatMap((p) => p.messages.map((m) => m.text)), ['Your Contoso sign-in code\nUse 314159 to sign in.']);
+  await until(() => world.tabs.length === 2 && !world.tabs[1].open, 'the second tab to be closed');
+});
+
+test('no conversation is opened without a code in it, for mail that was there before the watching, or for an older companion', async () => {
+  // An email with numbers and no code: the companion finds nothing.
+  const world = loadBackground({ tabs: true, mailboxes: { 0: feed('me@example.com', [], 1) } });
+  await world.look();
+  world.mailboxes[0] = feed('me@example.com', [codeMail(world, { subject: 'What we shipped in 2026', summary: 'A look back at the year.' })], 2);
+  await world.look();
+  assert.equal(world.posted.length, 1);
+  assert.deepEqual(world.tabs, []);
+
+  // A code that was already there when the watching began: its words are not even sent.
+  const early = loadBackground({ tabs: true });
+  early.mailboxes[0] = feed('me@example.com', [codeMail(early)]);
+  await early.look();
+  assert.deepEqual(early.posted, [{ messages: [], skipped: [{ from: 'GitHub', reason: 'early' }] }]);
+  assert.deepEqual(early.tabs, []);
+});
+
+test('a tab that the user closes, or that Gmail never marks read, is let go', async () => {
+  const world = loadBackground({ tabs: true, mailboxes: { 0: feed('me@example.com', [], 1) } });
+  await world.look();
+  world.mailboxes[0] = feed('me@example.com', [codeMail(world)], 2);
+  world.onTabOpened = (tab) => { tab.open = false; };   // closed at once
+  await world.look();
+  assert.equal(world.tabs.length, 1);
+  await new Promise((resolve) => setTimeout(resolve, 2300));   // the first check
+  await world.settle();
+  // The conversation is still unread. A look later does not open it again.
+  await world.look();
+  assert.equal(world.tabs.length, 1);
 });

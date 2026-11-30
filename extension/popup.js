@@ -138,7 +138,8 @@ function mailLine(mail) {
   if (mail.problem === 'signed-out') return 'On, but this browser is not signed in to Gmail. Sign in there and codes from your email will show up.';
   if (mail.problem) return 'On, but Gmail did not answer just now.';
   const who = mail.accounts && mail.accounts.length ? ` for ${mail.accounts.join(', ')}` : '';
-  return `On${who}. Your unread mail is looked at while a page asks for a code and when this window opens, and stays on this computer.`;
+  return `On${who}. Your unread mail is looked at while a page asks for a code or a password and when this window opens, and stays on this computer. `
+    + 'Emails it takes a code from are marked read: a Gmail tab opens in the background for a few seconds.';
 }
 
 async function refreshMail() {
