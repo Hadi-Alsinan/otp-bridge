@@ -3,7 +3,9 @@
  *
  *   1. Finds fields that ask for a verification code.
  *   2. While such a field is on screen, asks the background script whether a
- *      code has arrived from the phone.
+ *      code has arrived from the phone. While a password field is on screen,
+ *      asks it to keep an eye on Gmail (when that is turned on): many sites
+ *      email the code as soon as the password is sent, before a code field shows.
  *   3. Shows a small suggestion under the field and fills the code in when it
  *      is clicked.
  *
@@ -24,6 +26,7 @@
   const RESCAN_MS = 1500;
   const MAX_INPUTS = 300;
   const LONG_POLL_SECONDS = 20;
+  const SIGN_IN_MS = 5000;      // how often a sign-in form reminds the background script (it decides how often to look)
 
   // ---------------------------------------------------------------------------
   // Talking to the background script
@@ -327,6 +330,8 @@
   let scanTimer = null;
   let scanQueued = false;
   let lastScanAt = 0;
+  let passwordShown = false;      // a password field is on screen, as of the last scan
+  let signInTimer = null;
   let newestCodeId = null;
   let frameRequest = 0;
   const hiddenCodes = new Set();  // dismissed or already filled here
@@ -376,11 +381,17 @@
     lastScanAt = Date.now();
     const found = [];
     const seen = new Set();
+    let signIn = false;
     const inputs = document.querySelectorAll('input');
     const limit = Math.min(inputs.length, MAX_INPUTS);
     for (let i = 0; i < limit; i += 1) {
       const el = inputs[i];
       if (seen.has(el)) continue;
+      if (!signIn && el.type === 'password') {
+        try {
+          signIn = isUsable(el) && inViewport(el.getBoundingClientRect());
+        } catch { /* as below */ }
+      }
       let info = null;
       try {
         info = classify(el);
@@ -390,7 +401,24 @@
       if (!found.some((other) => other.el === info.el)) found.push(info);
     }
     candidates = found;
+    passwordShown = signIn;
     update();
+    watchSignIn();
+  }
+
+  /**
+   * A sign-in form on screen, and no code field yet. The code may be emailed
+   * the moment the password is sent, before the code field shows. To tell
+   * that email apart from mail that was already there, the background script
+   * needs to have looked at Gmail shortly before it arrived.
+   */
+  function watchSignIn() {
+    if (orphaned || signInTimer || !passwordShown || wantsCodes() || document.visibilityState !== 'visible') return;
+    send({ type: 'sign-in' });
+    signInTimer = setTimeout(() => {
+      signInTimer = null;
+      watchSignIn();
+    }, SIGN_IN_MS);
   }
 
   /** Scans soon, but at most about once a second however busy the page is. */
@@ -1106,6 +1134,7 @@
     orphaned = true;
     clearTimeout(noticeTimer);
     clearTimeout(expiryTimer);
+    clearTimeout(signInTimer);
     clearInterval(scanTimer);
     if (observer) observer.disconnect();
     listeners.forEach((remove) => remove());
