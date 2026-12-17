@@ -305,19 +305,20 @@ test('the words of an older unread email are checked for a code, and nothing of 
         { from: 'A friend', reason: 'older', text: 'Lunch?\nShall we meet at 12 tomorrow' },
         { reason: 'early', text: stale },                // only an older email's conversation is marked read
         { reason: 'older', text: 42 },
+        { from: 'noreply', reason: 'unread' },           // the new email was opened, and gave no code
       ],
     },
   });
-  assert.deepEqual(answer.json, { ok: true, codes: 0, found: [], skippedFound: [true, false, false, false] });
+  assert.deepEqual(answer.json, { ok: true, codes: 0, found: [], skippedFound: [true, false, false, false, false] });
 
   const state = (await request(port, { path: '/api/state', headers: bearer })).json;
   assert.equal(state.codes.length, 0, 'an older code is never offered');
   const lines = state.activity.map((a) => a.text).reverse();
   assert.equal(lines[0], 'An email from noreply joined a Gmail conversation that has an older unread email in it. '
-    + "Gmail shows the older email's first lines there, so no code was read from it. "
-    + 'OTP Bridge is having Gmail mark that conversation read, so the next code in it can be read. Ask for a new one.');
-  assert.doesNotMatch(lines[1], /mark that conversation read/);
-  assert.doesNotMatch(lines[2], /mark that conversation read/);
+    + "Gmail's list shows only the older one, so OTP Bridge is opening the new one in the background to read its code.");
+  assert.doesNotMatch(lines[1], /opening the new one/);
+  assert.doesNotMatch(lines[2], /opening the new one/);
+  assert.equal(lines[4], 'OTP Bridge found no code in the new email from noreply, or could not open it in Gmail. Open the email to check.');
   assert.deepEqual(logged.filter((line) => /906173|Contoso|Lunch/.test(line)), [], 'the words are not written anywhere');
   assert.ok(!JSON.stringify(state).includes('906173'));
 });

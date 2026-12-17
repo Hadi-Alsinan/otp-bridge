@@ -66,7 +66,9 @@ them needs a discussion in an issue first.
   memory for ten minutes and never written to disk. Messages without a code are dropped on arrival.
   The one thing fetched from the internet is the user's own list of unread mail from Gmail, and
   only after the user has switched on **Codes from Gmail**. Then the extension also opens a code
-  email's conversation in Gmail, in a tab in the background, so that Gmail marks it read.
+  email's conversation in Gmail, in a tab in the background, so that Gmail marks it read, and
+  reads the email there when the list shows an older one in its place. While a code is expected it
+  also keeps Gmail's inbox open in such a tab, and reads the mail that arrives there.
 - **A website sees nothing until the user clicks.** See "Privacy and security" in the README for
   the rules the extension follows.
 - **Plain words.** The dashboard and the phone page are read by people who are not technical. Say

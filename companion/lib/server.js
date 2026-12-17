@@ -690,7 +690,8 @@ function createCompanion(options) {
       //
       // For an email that joined a conversation with an older unread one, the
       // extension sends the older email's words, and is told whether they hold
-      // a code. Nothing of them is kept.
+      // a code. Nothing of them is kept. If they do, the extension opens the
+      // new email to read its code, and reports it as 'unread' if it could not.
       const skipped = Array.isArray(body.skipped) ? body.skipped.slice(0, MAX_MAIL_MESSAGES) : [];
       const skippedFound = [];
       for (const item of skipped) {
@@ -703,8 +704,11 @@ function createCompanion(options) {
           const who = `An email${name ? ` from ${name}` : ''}`;
           if (reason === 'early') return `${who} was already in ${MAIL_SERVICE} before OTP Bridge began watching. It cannot tell whether ${MAIL_SERVICE} shows this email or an older one, so no code was read from it.`;
           if (reason === 'changed') return `${MAIL_SERVICE} now shows other first lines for a conversation${name ? ` with ${name}` : ''}, and no new email arrived. OTP Bridge cannot tell which email they are from, so no code was read from them.`;
-          const joined = `${who} joined a ${MAIL_SERVICE} conversation that has an older unread email in it. ${MAIL_SERVICE} shows the older email's first lines there, so no code was read from it.`;
-          return stale ? `${joined} OTP Bridge is having ${MAIL_SERVICE} mark that conversation read, so the next code in it can be read. Ask for a new one.` : joined;
+          if (reason === 'unread') return `OTP Bridge found no code in the new email${name ? ` from ${name}` : ''}, or could not open it in ${MAIL_SERVICE}. Open the email to check.`;
+          const joined = `${who} joined a ${MAIL_SERVICE} conversation that has an older unread email in it.`;
+          return stale
+            ? `${joined} ${MAIL_SERVICE}'s list shows only the older one, so OTP Bridge is opening the new one in the background to read its code.`
+            : `${joined} ${MAIL_SERVICE} shows the older email's first lines there, so no code was read from it.`;
         };
         note('info', line(from), line(''));
       }

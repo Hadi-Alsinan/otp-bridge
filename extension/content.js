@@ -8,6 +8,9 @@
  *      email the code as soon as the password is sent, before a code field shows.
  *   3. Shows a small suggestion under the field and fills the code in when it
  *      is clicked.
+ *   4. In a Gmail tab the background script opened to read a new code, gives
+ *      it the text of that one email. In the one it keeps open while a code is
+ *      expected, gives it the first lines of unread mail that has just arrived.
  *
  * The page never gets to see a code before the user picks it: the suggestion
  * lives in a closed shadow root that page scripts cannot look into.
@@ -26,6 +29,8 @@
   const RESCAN_MS = 1500;
   const MAX_INPUTS = 300;
   const LONG_POLL_SECONDS = 20;
+  const MAIL_TEXT_MAX = 2000;   // how much of an email is read: a code is near the top
+  const MAIL_NEW_MS = 10 * 60 * 1000;   // older mail in Gmail's inbox is not passed on (the background script decides more exactly)
   const SIGN_IN_MS = 5000;      // how often a sign-in form reminds the background script (it decides how often to look)
 
   // ---------------------------------------------------------------------------
@@ -1090,8 +1095,79 @@
     hide();
   }
 
+  /**
+   * The text of one email on a Gmail page, or null while it is not on screen.
+   * Gmail marks each email it shows with the email's own id, so an older email
+   * of the same conversation is never taken for it.
+   */
+  function emailText(id) {
+    if (window.top !== window || location.origin !== 'https://mail.google.com' || !/^[0-9a-f]{1,20}$/.test(id)) return null;
+    const body = document.querySelector(`[data-legacy-message-id="${id}"] .a3s`);
+    return body ? body.innerText.trim().slice(0, MAIL_TEXT_MAX) || null : null;
+  }
+
+  /**
+   * The unread emails on Gmail's inbox page that arrived in the last minutes:
+   * id, sender, and the subject and first lines as Gmail shows them.
+   *
+   * With Conversation view off, a row is one email. With it on, a row is a
+   * conversation, and its first lines may be another email's than its id, so
+   * only a conversation of one email counts. Either way the last number in the
+   * row's data-thread-id is then the email's own id.
+   */
+  function newInboxRows() {
+    const rows = [];
+    for (const row of document.querySelectorAll('tr.zE')) {
+      const mark = row.querySelector('[data-legacy-last-message-id]');
+      const id = mark ? mark.getAttribute('data-legacy-last-message-id') : '';
+      if (!/^[0-9a-f]{12,16}$/.test(id)) continue;
+      const number = BigInt(`0x${id}`);
+      if (Math.abs(Date.now() - Number(number >> 20n)) > MAIL_NEW_MS) continue;
+      const own = /-f:(\d+)$/.exec(mark.getAttribute('data-thread-id') || '');
+      if (!own || own[1] !== number.toString()) continue;
+      const words = (selector) => {
+        const el = row.querySelector(selector);
+        return el ? el.textContent.replace(/\s+/g, ' ').replace(/^[\s-]+/, '').trim() : '';
+      };
+      const sender = row.querySelector('[email]');
+      rows.push({
+        id,
+        from: sender ? (sender.getAttribute('name') || sender.getAttribute('email') || '').slice(0, 80) : '',
+        text: [words('.bog'), words('.y2')].filter(Boolean).join('\n').slice(0, MAIL_TEXT_MAX),
+      });
+    }
+    return rows;
+  }
+
+  let inboxObserver = null;
+
+  /** In the Gmail tab the background script keeps open: passes on new mail as Gmail adds it. */
+  async function watchInbox() {
+    if (window.top !== window || location.origin !== 'https://mail.google.com') return;
+    const answer = await send({ type: 'mail-tab' });
+    if (!answer || answer.watch !== true || orphaned) return;
+    const sent = new Map();   // id -> words: a row can be there before its words are
+    const look = () => {
+      const rows = newInboxRows().filter((row) => sent.get(row.id) !== row.text);
+      if (!rows.length) return;
+      rows.forEach((row) => sent.set(row.id, row.text));
+      send({ type: 'mail-rows', rows });
+    };
+    // No timers here: the browser slows them down in a tab that is not in front.
+    inboxObserver = new MutationObserver(look);
+    inboxObserver.observe(document.documentElement, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['data-legacy-last-message-id'],
+    });
+    look();
+  }
+
   function onMessage(message, sender, sendResponse) {
     if (!message || sender.id !== api.runtime.id) return undefined;
+
+    if (message.type === 'mail-read' && typeof message.id === 'string') {
+      sendResponse({ text: emailText(message.id) });
+      return undefined;
+    }
 
     if (message.type === 'notice' && typeof message.text === 'string') {
       const near = contextTarget && contextTarget.isConnected ? contextTarget : deepActiveElement();
@@ -1137,6 +1213,7 @@
     clearTimeout(signInTimer);
     clearInterval(scanTimer);
     if (observer) observer.disconnect();
+    if (inboxObserver) inboxObserver.disconnect();
     listeners.forEach((remove) => remove());
     try { api.runtime.onMessage.removeListener(onMessage); } catch { /* already gone */ }
     if (host && host.isConnected) host.remove();
@@ -1193,4 +1270,5 @@
   }, RESCAN_MS);
 
   scan();
+  watchInbox();
 })();
