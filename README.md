@@ -186,34 +186,42 @@ From then on, when a website emails you a code, it appears under the code box a 
 the email arrives, marked with who sent it. If several Google accounts are signed in to the
 browser, up to four of them are read.
 
-The extension reads what Gmail lists for unread mail in the inbox: the sender, the subject and the
+**Gmail is open in the background meanwhile.** While a page shows a code box or a password field,
+the extension keeps Gmail's inbox open in a tab in the background, because Gmail adds new mail to
+that page by itself. It closes the tab 30 seconds after no page needs it, and after five minutes on
+the same step even if a page still does. With several accounts, it is the inbox of the account the
+last code came to. Close the tab yourself and it stays closed until the next sign-in; codes then
+take a few seconds longer.
+
+Next to that page, the extension asks Gmail every few seconds for its list of unread mail, for the
+other accounts and for what the page does not show. Both give the sender, the subject and the
 first line or two. So a code is found when it is in the subject or near the top of the email, which
 is where most services put it. An email that you have already opened, on the phone for example, is
 no longer unread and is not seen.
 
-**Code emails are marked read.** Once a code has been taken from an email, the extension opens that
-conversation in Gmail in a tab in the background, so that Gmail marks it read, and closes the tab a
-few seconds later. You may see the tab appear and go. This is needed because of the way Gmail lists
-unread mail, described next.
+**Some code emails are marked read.** A code that was read on the inbox page is left as it is. When
+a code came from Gmail's list, the extension opens that conversation in Gmail in a tab in the
+background, so that Gmail marks it read, and closes the tab a few seconds later. You may see the tab
+appear and go. This is needed because of the way Gmail lists unread mail, described next.
 
-**It does not work every time.** Gmail lists conversations, not single emails, and it often puts
+**It does not work every time.** On the inbox page, each email has a row of its own when Gmail's
+Conversation view is off. When it is on, a row is a conversation, and the page is used only for a
+conversation of one email. The rest comes from the list. Gmail lists conversations, not single emails, and it often puts
 emails with the same subject from the same sender into one conversation. For a conversation, the
 list shows the first lines of the oldest email that is still unread. So when a new code joins a
 conversation in which an earlier code is still unread, the list shows the earlier code. The
-extension cannot see the new one there. It reads nothing, and the dashboard's activity list says
-so. In practice:
+extension then opens the new email in Gmail in a tab in the background and reads its code there,
+which takes a few seconds longer. In practice:
 
 - A service that puts the code in the subject (`482913 is your code`) starts a new conversation
   every time, and its codes are found.
-- A service that sends every code under the same subject (`Your sign-in code`) works as long as the
-  earlier codes of the conversation have been read. The extension marks read the emails it takes a
-  code from. A code that arrived while it was not watching (because you signed in on your phone,
-  for example) stays unread and hides the next code in its conversation. The extension then opens
-  that earlier code in the background tab as well, so it is marked read, and the code after it is
-  found. Ask the website for a new code. This needs the extension to have seen the earlier code in
-  Gmail's list as the newest email of its conversation, which it does when it looks at Gmail (while
-  a page shows a code box or a password field) before the next code arrives. When it has not, open that conversation in
-  Gmail once.
+- A service that sends every code under the same subject (`Your sign-in code`) works too. If an
+  earlier code of the conversation is still unread (because you signed in on your phone, for
+  example), the new code is read in the background tab. The extension then opens the earlier code
+  in that tab as well, if it knows which email that is, so that it is marked read and the code
+  after it is found in the list again.
+- An email that joins a conversation in which the oldest unread email has no code in it is left
+  alone, and the dashboard's activity list says so.
 - The page has to be open and in front before the email arrives: the code box, or the sign-in form
   before it, since many sites email the code as soon as the password is sent. The extension
   compares Gmail's list before and after, and does not trust an email that was already there.
@@ -277,6 +285,8 @@ phone has to be updated after changing it.
 - **The phone address is a secret.** Anyone on your network who knows it can send fake messages to
   your computer. They cannot read anything. If it leaks, click **Reset** on the dashboard.
 - **What is read in Gmail.** Nothing, unless you switch on **Codes from Gmail**. Then the extension
+  keeps Gmail's inbox open in a background tab while a page shows a code box or a password field,
+  and reads the sender, subject and first line or two of unread mail that has just arrived. It also
   asks Gmail for the list of your unread mail while a page shows a code box or a password field (at
   most every 15 seconds while there is only a password field), and once when you open
   its window from the toolbar: sender, subject and the first line or two of each. An email that arrives while it watches, and has a digit in it, is
@@ -284,9 +294,10 @@ phone has to be updated after changing it.
   cannot read a code from safely, only the sender's name goes to the companion, for the activity
   list. The one exception is an email that joined a conversation with an older unread code in it:
   the older email's first lines go to the companion as well, only to check whether they hold a code,
-  and nothing of them is kept. A conversation a code was taken from, or one with an older unread code
-  in it, is opened in Gmail in a tab in the background so that Gmail marks it read. Nothing else is
-  read or changed, and no password is stored: the browser's own sign-in is used. The extension remembers which entries it has seen, as numbers and not as
+  and nothing of them is kept. If they do, the new email is opened in Gmail in a tab in the
+  background, and its subject and the first 2,000 characters of its text go to the companion, which
+  keeps them only if it finds a code. A conversation a code was taken from is opened the same way,
+  so that Gmail marks it read. Nothing else is read or changed, and no password is stored: the browser's own sign-in is used. The extension remembers which entries it has seen, as numbers and not as
   text. Turning the switch off hands the access back.
 - **What the phone sends.** An iPhone passes on every text that has a number in it, not only the
   ones with codes; a text without a number stays on the phone. An Android forwarding app passes on
@@ -319,9 +330,8 @@ Windows, `~/.config/otp-bridge` on Linux.
 - An iPhone does not pick up a text that has no space in it, such as a text that is only the code.
   An automation built by hand only forwards messages that contain the words you set up.
 - Codes from Gmail are read from the short preview Gmail gives of each unread conversation. A code
-  further down a long email is not found, and neither is one in mail that skips the inbox. A new
-  email in a conversation that has an older unread email in it is not read either, but that
-  conversation is then marked read so the next code is; see
+  further down a long email is not found, and neither is one in mail that skips the inbox. When an
+  older unread code hides a new one, the new email is opened to read it; see
   [Codes from Gmail](#5-codes-from-gmail). It works in
   Chrome, Edge, Brave and other Chromium browsers; it has not been tried in Firefox.
 - Not every website's code box is recognised. The toolbar button and the right-click menu cover those.
@@ -340,7 +350,7 @@ push and pull request; the badge at the top of this page shows the latest result
 | Finding the code in a message | 192 sample messages in English, Arabic and 19 other languages; 39 of them are messages that must be ignored |
 | The companion | Automated tests of every route, including the security rules, with Node.js 22. One test in a real browser checks that a long message stays inside its card on the dashboard |
 | The extension in Chromium | 37 tests in a real browser: plain fields, split boxes, real React forms, a bank page in a frame, pop-up dialogs, right-to-left pages, pages that must be left alone, and pages that try to read or guess the code |
-| Codes from Gmail | Automated tests with a stand-in for Gmail, one of them in a real browser: the switch, an email arriving, the code offered and filled in. It has been used with one real Gmail account, in Arc, and how Gmail lists conversations was measured there with test emails. The rule that compares Gmail's count before and after an email arrives was run there as well: a code in a conversation of its own was offered 5 seconds after the email arrived, and a second code that joined that conversation while the first was unread was left alone. With the first email archived unread, Gmail listed the second as a new conversation under the first one's words; that is the first case under "It can offer an older code". Marking code emails read was tried on that account (Conversation view off): the background tab opened and Gmail marked the email it opened read, but only that one, so an older unread code stayed in front. Opening that older code first was added after this, and has only been checked by automated tests with a stand-in for Gmail |
+| Codes from Gmail | Automated tests with a stand-in for Gmail, one of them in a real browser: the switch, an email arriving, the code offered and filled in. It has been used with one real Gmail account, in Arc, and how Gmail lists conversations was measured there with test emails. The rule that compares Gmail's count before and after an email arrives was run there as well: a code in a conversation of its own was offered 5 seconds after the email arrived, and a second code that joined that conversation while the first was unread was left alone. With the first email archived unread, Gmail listed the second as a new conversation under the first one's words; that is the first case under "It can offer an older code". Marking code emails read was tried on that account (Conversation view off): the background tab opened and Gmail marked the email it opened read, but only that one, so an older unread code stayed in front. Reading a hidden code in the background tab was added after this. On the same account, in Ardia, a tab opened that way showed the text of the right email within six seconds. A real code hidden behind an older one was then offered 9 seconds after it reached Gmail. The inbox page that is kept open in the background was added after that to make this quicker. A real code that joined a conversation with an older unread code in it was then offered 3.3 seconds after it reached Gmail. That is one measurement on one account |
 | Firefox | Not run. The extension is written to the cross-browser rules but has not been loaded in Firefox |
 | Windows and macOS | The launch scripts and start at login run on Windows and macOS build machines. The companion has been used on one Mac. It has not been used on a real Windows PC |
 | Android | Not run on a phone. The steps follow published guides for the forwarding apps; the companion is tested with the requests these send (JSON, form fields, plain text) |
@@ -369,10 +379,9 @@ shortcut's input to **Shortcut Input**.
 
 **A code from Gmail does not show up.** Click the OTP Bridge button in the toolbar. Under **Codes
 from Gmail** it says which account is read, or that the browser is not signed in to Gmail. If the
-account is right, look at **Activity** on the dashboard. If it says the email joined a conversation
-that has an older unread email in it, OTP Bridge has that conversation marked read: ask the website
-for a new code, and that one is found. If it says the email was already in Gmail before OTP Bridge
-began watching, or that Gmail now shows other first lines for a conversation, the code has to be
+account is right, look at **Activity** on the dashboard. If it says OTP Bridge is opening the new
+email in the background, the code follows a few seconds later. If it says the email was already in
+Gmail before OTP Bridge began watching, or that Gmail now shows other first lines for a conversation, the code has to be
 read from the email. Otherwise look at the email: the code has to be in the subject or the first
 line or two, and the email has to be unread and in the inbox.
 

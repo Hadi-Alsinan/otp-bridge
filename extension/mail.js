@@ -35,11 +35,14 @@
  * read, and the next email in it is listed under its own words. That takes
  * the conversation out of Gmail's count, which the next look has to allow for.
  *
- * An entry's link opens the newest email. With Gmail's Conversation view off,
- * opening it marks only that email read, and an older unread code in the
- * conversation stays unread (measured on a real mailbox, November 2026). So
- * for a conversation held up by an older email, that email is opened as well,
- * when an earlier look saw it as the newest of its conversation.
+ * An entry's link opens the newest email. So when the entry shows an older
+ * email's code, the background script opens the newest one and reads its code
+ * there. With Gmail's Conversation view off, opening it marks only that email
+ * read, and an older unread code in the conversation stays unread (measured on
+ * a real mailbox, November 2026). So that email is opened as well, when an
+ * earlier look saw it as the newest of its conversation. Until it is read, the
+ * entry keeps the newest email's id and has the time of the newest unread one
+ * (measured December 2026).
  *
  * It has no browser parts in it, so the tests can load it as well.
  */
@@ -98,10 +101,10 @@
    * and in hex in its links.
    */
   function emailLink(link, id) {
-    const number = /^tag:gmail\.google\.com,2004:(\d{1,20})$/.exec(id || '');
+    const number = pageId(id);
     const param = /([?&]message_id=)[0-9a-f]+(?=&|$)/i;
     if (!link || !number || !param.test(link)) return null;
-    return conversationLink(link.replace(param, `$1${BigInt(number[1]).toString(16)}`));
+    return conversationLink(link.replace(param, `$1${number}`));
   }
 
   /**
@@ -202,13 +205,16 @@
     const skipped = [];
     for (const { entry, text, note } of listed) {
       if (known.some((old) => old.id === note.id && old.at === note.at && old.mark === note.mark)) continue;   // looked at before
+      // The same newest email with an earlier time than before: that email has
+      // been read, and what is still unread in the conversation is older.
+      if (known.some((old) => old.id === note.id && old.at > note.at)) continue;
       // A little into the future is allowed: the two clocks need not agree.
       if (now - entry.at >= maxAgeMs || entry.at - now > 60 * 1000) continue;
       if (!/\p{Nd}/u.test(text)) continue;
 
       const wordsSeenBefore = known.some((old) => old.mark === note.mark)
         || Boolean(watched && watched.marks.includes(note.mark));
-      const item = { note, from: entry.from, text, link: entry.link || null };
+      const item = { note, from: entry.from, subject: entry.subject, text, link: entry.link || null };
       if (wordsSeenBefore) {
         // The words are an older email's. When that email was listed before as
         // the newest of its conversation, it was under its own id: the earliest
@@ -220,7 +226,8 @@
       } else if (watched && watched.ids.includes(note.id)) {
         // No new email, and other first lines: an email in the conversation
         // was opened, or marked unread. The words can be any unread email's.
-        skipped.push({ ...item, reason: 'changed' });
+        // When the extension opened it, the newest email has been dealt with.
+        if (!cleared.some((gone) => gone.id === note.id)) skipped.push({ ...item, reason: 'changed' });
       } else if (!watched || entry.at < watched.now - CLOCK_SLACK_MS) {
         skipped.push({ ...item, reason: 'early' });
       } else if (!eachIsItsOwn) {
@@ -232,7 +239,18 @@
     return { fresh, skipped, notes: listed.map((item) => item.note), look };
   }
 
-  const exported = { parseFeed, sortMail };
+  /** The id of an entry's newest email as Gmail's own page has it, in hex. */
+  function pageId(id) {
+    const number = /^tag:gmail\.google\.com,2004:(\d{1,20})$/.exec(id || '');
+    return number ? BigInt(number[1]).toString(16) : null;
+  }
+
+  /** When an email arrived, from its id in hex: Gmail builds its ids from the time, in milliseconds. */
+  function arrivedAt(id) {
+    return typeof id === 'string' && /^[0-9a-f]{12,16}$/.test(id) ? Number(BigInt(`0x${id}`) >> 20n) : null;
+  }
+
+  const exported = { parseFeed, sortMail, pageId, arrivedAt };
   root.OtpBridgeMail = exported;
   if (typeof module === 'object' && module.exports) module.exports = exported;
 })(globalThis);

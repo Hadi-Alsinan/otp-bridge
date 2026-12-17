@@ -872,9 +872,12 @@ ${list.map((m) => `<entry><title>${m.subject}</title><summary>${m.summary}</summ
     // The tabs the extension opens in Gmail to have a conversation marked
     // read, as the extension sees them. Gmail cannot be reached, so marking
     // the conversation read is played by changing the list.
-    const gmailTabs = () => background.evaluate(async () => (await chrome.tabs.query({}))
+    const allGmailTabs = () => background.evaluate(async () => (await chrome.tabs.query({}))
       .map((tab) => ({ url: tab.url || tab.pendingUrl || '', active: tab.active }))
       .filter((tab) => tab.url.startsWith('https://mail.google.com/')));
+    // Gmail's inbox page is open next to them for as long as a code is expected.
+    const isInbox = (tab) => tab.url === 'https://mail.google.com/mail/u/0/#inbox';
+    const gmailTabs = async () => (await allGmailTabs()).filter((tab) => !isInbox(tab));
     const opened = [];
     /** Waits for a conversation to be opened, has Gmail mark it read, and waits for its tab to close. */
     const markRead = async (list, count) => {
@@ -912,7 +915,10 @@ ${list.map((m) => `<entry><title>${m.subject}</title><summary>${m.summary}</summ
     await popup.locator('#mail-on').check();
     await popup.waitForFunction(() => /^On for me@example\.com\./.test(document.querySelector('#mail-line').textContent), null, { timeout: 10000 });
     await shot(popup, 'popup-gmail');
+    const inboxOpened = context.waitForEvent('page', { timeout: 15000 });
     await page.bringToFront();
+    const inboxPage = await inboxOpened;
+    assert.deepEqual((await allGmailTabs()).map((tab) => [isInbox(tab), tab.active]), [[true, false]], 'Gmail\'s inbox page is opened, in the background');
     await expectNoChip(page, 6000);            // the page waits, and the mailbox is watched
     const before = await asked();
     assert.ok(before >= 2, 'the mailbox was looked at before any mail arrived');
@@ -941,20 +947,46 @@ ${list.map((m) => `<entry><title>${m.subject}</title><summary>${m.summary}</summ
     // Fabrikam sends a new code. Gmail puts it in this morning's conversation:
     // the entry gets the new email's id and time, keeps the morning's first
     // lines, and the count of unread conversations stays where it was.
-    // That conversation is then opened as well, so that the next code in it can be read.
+    // So the new email is opened in a tab in the background, and its code is read there.
     const again = { ...mail('Fabrikam', 'Your Fabrikam code', 'Use 314159 to sign in.'), summary: morning.summary };
+    const tabOpened = context.waitForEvent('page', { timeout: 15000 });
     await mailbox([again, note], 2);
-    await sleep(7000);
+    const gmailPage = await tabOpened;
+    const [hidden] = await gmailTabs();
+    assert.ok(hidden.url.includes(`message_id=${idOf(again)}&`), 'the new email is the one that is opened');
+    assert.equal(hidden.active, false, 'in the background');
+    await sleep(1500);
     assert.equal(await chip(page).count(), 0, 'the morning code is not offered as if it had just arrived');
     assert.equal(app.store.list().length, 1);
-    assert.ok((await activity()).some((line) => /^An email from Fabrikam joined a Gmail conversation that has an older unread email in it.* OTP Bridge is having Gmail mark that conversation read/.test(line)),
-      'the dashboard says why no code was read, and what happens next');
-    // The tab opens the morning's email itself: with Conversation view off,
-    // Gmail marks only the email that is opened, and that is the one in front.
-    assert.ok((await markRead([note], 1)).url.includes(`message_id=${idOf(morning)}&`), 'the morning\'s email, the one holding the conversation up');
+    assert.ok((await activity()).some((line) => /^An email from Fabrikam joined a Gmail conversation that has an older unread email in it.* OTP Bridge is opening the new one in the background to read its code\.$/.test(line)),
+      'the dashboard says what is going on');
+    // Gmail's page, played by one with both emails of the conversation on it,
+    // each marked with its id as Gmail marks them. The tab could not reach
+    // Gmail, so it is sent to the same address again, and answered here.
+    await gmailPage.route('https://mail.google.com/**', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><title>Your Fabrikam code</title>
+<div data-legacy-message-id="${idOf(morning)}"><span>Fabrikam 08:41</span><div class="a3s">Use 314159 to sign in.</div></div>
+<div data-legacy-message-id="${idOf(again)}"><span>Fabrikam 17:41</span><div class="a3s"><p>Enter this code to sign in</p><p>577215</p></div></div>`,
+    }));
+    await gmailPage.goto(hidden.url);
+    await waitChip(page, 10000);
+    assert.match(await chipText(page), /577 215 From Fabrikam \(Gmail\)/, 'the new code, not the morning\'s');
+    assert.deepEqual(app.store.list().map((entry) => entry.code).sort(), ['482913', '577215']);
+    await clickRow(page, page);
+    assert.equal(await page.inputValue('#otp'), '577215');
+    // Gmail has marked the new email read. The morning's is still unread, and
+    // is opened next in the same tab, so that it does not hide the next code.
+    await mailbox([{ ...again, at: morning.at }, note], 2);
+    for (const end = Date.now() + 10000; !(await gmailTabs()).some((tab) => tab.url.includes(`message_id=${idOf(morning)}&`));) {
+      if (Date.now() > end) assert.fail('the morning\'s email was not opened');
+      await sleep(100);
+    }
+    await markRead([note], 1);
+    assert.equal(app.store.list().length, 2, 'the morning code is never offered');
     // Looks every few seconds, and a check every two seconds while a tab is open.
     const looks = await asked() - before;
-    assert.ok(looks >= 2 && looks <= 16, `Gmail was asked ${looks} times in about fifteen seconds`);
+    assert.ok(looks >= 2 && looks <= 20, `Gmail was asked ${looks} times in about twenty seconds`);
 
     // Fabrikam's next code: nothing unread is in front of it now, and Gmail
     // lists it under its own words.
@@ -987,6 +1019,34 @@ ${list.map((m) => `<entry><title>${m.subject}</title><summary>${m.summary}</summ
     await markRead([note], 1);
     await page.goto(`http://127.0.0.1:${fixtures.port}/single.html`);
 
+    // The fast way: Gmail's inbox page, played by a page with rows built the
+    // way Gmail builds them. Fabrikam's earlier code is unread on it, and a
+    // new one is added by the page itself, as Gmail does when mail arrives.
+    // The list of unread mail does not have it yet.
+    const rowOf = (m) => `<tr class="zA zE"><td><span class="zF" email="no-reply@example.com" name="${m.from}">${m.from}</span></td>
+<td><span class="bog"><span class="bqe" data-thread-id="#thread-f:${morning.id}|msg-f:${m.id}" data-legacy-thread-id="${idOf(morning)}" data-legacy-last-message-id="${idOf(m)}">${m.subject}</span></span>
+<span class="y2"><span class="Zt">&nbsp;-&nbsp;</span>${m.summary}</span></td></tr>`;
+    await inboxPage.route('https://mail.google.com/**', (route) => route.fulfill({
+      contentType: 'text/html', body: `<!doctype html><title>Inbox</title><table><tbody>${rowOf(morning)}</tbody></table>`,
+    }));
+    await inboxPage.goto('https://mail.google.com/mail/u/0/#inbox');
+    await page.bringToFront();
+    await expectNoChip(page, 2000);
+    const quick = mail('Fabrikam', 'Your Fabrikam code', 'Use 662607 to sign in.', 0);
+    const addedAt = Date.now();
+    await inboxPage.evaluate((html) => document.querySelector('tbody').insertAdjacentHTML('afterbegin', html), rowOf(quick));
+    await waitChip(page, 5000);
+    const quickly = Date.now() - addedAt;
+    assert.match(await chipText(page), /662 607 From Fabrikam \(Gmail\)/);
+    assert.ok(quickly < 1000, `shown ${quickly} ms after Gmail's page had it`);
+    // When the list has it too, under the older code's words, nothing more happens.
+    await mailbox([{ ...quick, summary: morning.summary }, note], 2);
+    await sleep(6000);
+    assert.equal(app.store.list().filter((entry) => ['662607', '314159'].includes(entry.code)).length, 1);
+    assert.deepEqual(await gmailTabs(), [], 'and it is not opened in a tab of its own');
+    await clickRow(page, page);
+    assert.equal(await page.inputValue('#otp'), '662607');
+
     // Off again, and Gmail is left alone.
     await popup.bringToFront();
     await popup.locator('#mail-on').uncheck();
@@ -996,11 +1056,11 @@ ${list.map((m) => `<entry><title>${m.subject}</title><summary>${m.summary}</summ
     await mailbox([mail('Northwind', 'Your code', 'Use 999000 to sign in.'), note], 2);
     await expectNoChip(page, 6000);
     assert.equal(await asked(), afterOff, 'not one request to Gmail once it is off');
-    assert.deepEqual(await gmailTabs(), [], 'and no conversation is opened');
+    assert.deepEqual(await allGmailTabs(), [], 'the inbox page is closed, and no conversation is opened');
     assert.equal(opened.length, 4);
     await popup.close();
     await page.close();
-    return `shown ${latency} ms after the mail arrived`;
+    return `shown ${latency} ms after the mail arrived; ${quickly} ms by way of the inbox page`;
   });
 
   test('dashboard: a long message does not push a code row out of its card', async () => {

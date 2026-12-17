@@ -273,17 +273,21 @@ const PAIRING = { baseUrl: 'http://127.0.0.1:4812', token: 'k'.repeat(32) };
  * Loads the extension's background script the way the browser does, with
  * stand-ins for the browser, Gmail and the companion.
  */
-function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, companionUp = true, tabs = false } = {}) {
+function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, companionUp = true, tabs = false, session = {} } = {}) {
   const world = {
     clock: NOW,
     storage: { pairing: PAIRING, ...(mailOn == null ? {} : { mail: { on: mailOn } }) },
+    session,                // what is kept for as long as the browser runs
     allowed,
     mailboxes,              // account number -> the list's text, or a status number
     companionUp,
     gmailRequests: [],
     posted: [],             // what reached the companion as mail
-    tabs: [],               // tabs the extension opened, and whether they are still open
+    tabs: [],               // tabs the extension opened to read or mark an email, and whether they are still open
+    inboxTabs: [],          // the same for Gmail's inbox page
     onTabOpened: null,      // what Gmail does when a conversation is opened in one
+    emails: {},             // an email's id in hex -> its text, as a Gmail tab shows it
+    asksInTabs: 0,
     releaseCodes: null,
     listener: null,
   };
@@ -328,6 +332,11 @@ function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, compani
     throw new Error(`unexpected request to ${url}`);
   }
 
+  const area = (values) => ({
+    async get(key) { return key in values ? { [key]: values[key] } : {}; },
+    async set(given) { Object.assign(values, JSON.parse(JSON.stringify(given))); },
+    async remove(key) { delete values[key]; },
+  });
   const event = { addListener() {} };
   const chrome = {
     runtime: {
@@ -338,13 +347,7 @@ function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, compani
       onInstalled: event,
       onStartup: event,
     },
-    storage: {
-      local: {
-        async get(key) { return key in world.storage ? { [key]: world.storage[key] } : {}; },
-        async set(values) { Object.assign(world.storage, JSON.parse(JSON.stringify(values))); },
-        async remove(key) { delete world.storage[key]; },
-      },
-    },
+    storage: { local: area(world.storage), session: area(world.session) },
     permissions: {
       async contains(wanted) {
         assert.deepEqual([...wanted.origins], ['https://mail.google.com/*']);
@@ -354,14 +357,17 @@ function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, compani
   };
   if (tabs) {
     const find = (id) => {
-      const tab = world.tabs.find((t) => t.id === id && t.open);
+      const tab = [...world.tabs, ...world.inboxTabs].find((t) => t.id === id && t.open);
       if (!tab) throw new Error(`No tab with id: ${id}.`);
       return tab;
     };
     chrome.tabs = {
       async create({ url, active }) {
-        const tab = { id: world.tabs.length + 1, url, visited: [url], active, open: true };
-        world.tabs.push(tab);
+        const inbox = url.endsWith('/#inbox');
+        const list = inbox ? world.inboxTabs : world.tabs;
+        const tab = { id: (inbox ? 100 : 0) + list.length + 1, url, visited: [url], active, open: true };
+        list.push(tab);
+        if (inbox) return { id: tab.id };
         if (world.onTabOpened) world.onTabOpened(tab, url);
         return { id: tab.id };
       },
@@ -372,7 +378,18 @@ function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, compani
         if (world.onTabOpened) world.onTabOpened(tab, url);
         return { id: tab.id };
       },
-      async get(id) { return { id: find(id).id }; },
+      async get(id) { return { id: find(id).id, active: find(id).active }; },
+      // The extension's script in the Gmail tab. It is not there at first, while Gmail loads.
+      async sendMessage(id, message, options) {
+        const tab = find(id);
+        assert.equal(message.type, 'mail-read');
+        assert.equal(options.frameId, 0);
+        world.asksInTabs += 1;
+        tab.asked = (tab.asked || 0) + 1;
+        if (tab.asked === 1) throw new Error('Could not establish connection. Receiving end does not exist.');
+        const shown = tab.url.includes(`message_id=${message.id}&`) && message.id in world.emails;
+        return { text: shown ? world.emails[message.id] : null };
+      },
       async remove(id) { find(id).open = false; },
     };
   }
@@ -398,9 +415,11 @@ function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, compani
   vm.runInContext(fs.readFileSync(path.join(EXTENSION, 'background.js'), 'utf8'), context, { filename: 'background.js' });
 
   /** A message to the background script, from a web page or from the extension's own popup. */
-  world.send = (message, { ownPage = false } = {}) => new Promise((resolve) => {
+  world.send = (message, { ownPage = false, tabId = 7, frameId = 0 } = {}) => new Promise((resolve) => {
     const sender = {
       id: chrome.runtime.id,
+      frameId,
+      tab: ownPage ? undefined : { id: tabId },
       url: ownPage ? chrome.runtime.getURL('popup.html') : 'https://shop.example/sign-in',
     };
     // Answers are made inside the stand-in browser; copied, they compare like any other object.
@@ -652,27 +671,91 @@ test('a conversation a code was taken from is opened in a tab in the background,
   await until(() => world.tabs.length === 2 && !world.tabs[1].open, 'the second tab to be closed');
 });
 
-test('an email hidden behind an older unread code: that conversation is marked read, so the next code in it is read', async () => {
+test('an email hidden behind an older unread code is opened, and its own code is handed over', async () => {
   const words = { from: 'noreply', subject: 'Your Contoso sign-in code', summary: 'Use 906173 to sign in.' };
   const world = loadBackground({ tabs: true, mailboxes: { 0: feed('me@example.com', [entry({ ...words, at: NOW - 9 * HOUR })], 3) } });
   await world.look();
 
   // This morning's code was never opened. The next one joins its conversation.
-  world.mailboxes[0] = feed('me@example.com', [codeMail(world, words)], 3);
+  world.mailboxes[0] = feed('me@example.com', [codeMail(world, { ...words, number: '1700000000000000002' })], 3);
+  world.emails[(1700000000000000002n).toString(16)] = 'Your sign-in code\n\n577215\n\nExpires in 10 minutes';
   world.onTabOpened = () => { world.mailboxes[0] = feed('me@example.com', [], 2); };
   await world.look();
   assert.deepEqual(world.posted[0].messages, [], 'the morning\'s code is not offered');
   assert.deepEqual(world.posted[0].skipped.map((s) => s.reason), ['older']);
   assert.equal(world.tabs.length, 1);
+  assert.equal(world.tabs[0].active, false, 'the tab is not brought to the front');
+  await until(() => world.posted.length === 2, 'the new code to be handed over');
+  assert.deepEqual(world.posted[1], {
+    messages: [{ from: 'noreply', text: 'Your Contoso sign-in code\nYour sign-in code\n\n577215\n\nExpires in 10 minutes' }],
+    skipped: [],
+  });
   await until(() => !world.tabs[0].open, 'the tab to be closed');
 
   world.mailboxes[0] = feed('me@example.com', [codeMail(world, { ...words, summary: 'Use 271828 to sign in.' })], 3);
   await world.look();
-  assert.deepEqual(world.posted[1].messages.map((m) => m.text), ['Your Contoso sign-in code\nUse 271828 to sign in.']);
+  assert.equal(world.posted.length, 3, 'nothing more was said about the first one');
+  assert.deepEqual(world.posted[2].messages.map((m) => m.text), ['Your Contoso sign-in code\nUse 271828 to sign in.']);
   await until(() => world.tabs.length === 2 && !world.tabs[1].open, 'the second tab to be closed');
 });
 
-test('with Conversation view off, the older code is opened first and then the newest, so the whole conversation is read', async () => {
+/** A mailbox with this morning's unread code, and a new one that has just joined its conversation. */
+async function hiddenCode() {
+  const words = { from: 'noreply', subject: 'Your Contoso sign-in code', summary: 'Use 906173 to sign in.' };
+  const world = loadBackground({ tabs: true, mailboxes: { 0: feed('me@example.com', [entry({ ...words, at: NOW - 9 * HOUR })], 3) } });
+  await world.look();
+  world.arrive = (number) => {
+    world.mailboxes[0] = feed('me@example.com', [codeMail(world, { ...words, number: String(number) })], 3);
+  };
+  world.arrive(1700000000000000002n);
+  return world;
+}
+
+test('when the new email cannot be read, or has no code in it, the companion is told', async () => {
+  const closed = await hiddenCode();
+  closed.onTabOpened = (tab) => { tab.open = false; };   // the user closes the tab at once
+  await closed.look();
+  await until(() => closed.posted.length === 2, 'the companion to be told');
+  assert.deepEqual(closed.posted[1], { messages: [], skipped: [{ from: 'noreply', reason: 'unread' }] });
+
+  const noCode = await hiddenCode();
+  noCode.emails[(1700000000000000002n).toString(16)] = 'Your password was changed.';
+  noCode.onTabOpened = () => { noCode.mailboxes[0] = feed('me@example.com', [], 2); };
+  await noCode.look();
+  await until(() => noCode.posted.length === 3, 'the companion to be told');
+  assert.equal(noCode.posted[1].messages.length, 1);
+  assert.deepEqual(noCode.posted[2], { messages: [], skipped: [{ from: 'noreply', reason: 'unread' }] });
+  await until(() => !noCode.tabs[0].open, 'the tab to be closed');
+});
+
+test('switched off while the new email is being opened, nothing of it is handed over', async () => {
+  const world = await hiddenCode();
+  await world.look();
+  assert.equal(world.tabs.length, 1);
+  await world.send({ type: 'mail-set', on: false }, { ownPage: true });
+  world.emails[(1700000000000000002n).toString(16)] = 'Your code is 577215';
+  world.mailboxes[0] = feed('me@example.com', [], 2);
+  await until(() => !world.tabs[0].open, 'the tab to be closed');
+  assert.equal(world.posted.length, 1, 'only what was said before it was switched off');
+});
+
+test('two new codes one after the other: the first does not come in after the second', async () => {
+  const world = await hiddenCode();
+  await world.look();
+  world.arrive(1700000000000000003n);   // asked for again before the first was read
+  await world.look();
+  assert.equal(world.tabs.length, 2);
+  // Gmail shows the second one first.
+  world.emails[(1700000000000000003n).toString(16)] = 'Your code is 271828';
+  await until(() => world.posted.some((p) => p.messages.length), 'the second code to be handed over');
+  world.mailboxes[0] = feed('me@example.com', [], 2);
+  await until(() => !world.tabs[1].open, 'the second tab to be closed');
+  world.emails[(1700000000000000002n).toString(16)] = 'Your code is 577215';
+  await until(() => !world.tabs[0].open, 'the first tab to be closed');
+  assert.deepEqual(world.posted.flatMap((p) => p.messages.map((m) => m.text)), ['Your Contoso sign-in code\nYour code is 271828']);
+});
+
+test('with Conversation view off, the newest email is opened first and then the older code, so the whole conversation is read', async () => {
   // What happened on 26 November 2026: a code that nobody took stayed unread.
   // The next code joined its conversation. Gmail, with Conversation view off,
   // marks only the email that is opened, and the list links to the newest.
@@ -686,8 +769,9 @@ test('with Conversation view off, the older code is opened first and then the ne
   const gmail = () => {
     const unread = emails.slice(0, arrived).filter((email) => !read.has(email.number));
     const newest = emails[arrived - 1];
+    // The newest email's id, the newest unread one's time, the oldest unread one's words.
     world.mailboxes[0] = unread.length
-      ? feed('me@example.com', [entry({ ...words, number: newest.number, at: newest.at, summary: unread[0].summary })], 3)
+      ? feed('me@example.com', [entry({ ...words, number: newest.number, at: unread.at(-1).at, summary: unread[0].summary })], 3)
       : feed('me@example.com', [], 2);
   };
   const world = loadBackground({ tabs: true });
@@ -697,6 +781,7 @@ test('with Conversation view off, the older code is opened first and then the ne
 
   arrived = 2;
   gmail();
+  world.emails[(1700000000000000002n).toString(16)] = 'Use 271828 to sign in.';
   world.onTabOpened = (tab, url) => {
     read.add(BigInt(`0x${/[?&]message_id=([0-9a-f]+)/.exec(url)[1]}`).toString());
     gmail();
@@ -704,10 +789,14 @@ test('with Conversation view off, the older code is opened first and then the ne
   await world.look();
   assert.deepEqual(world.posted[0].skipped.map((s) => s.reason), ['older']);
   assert.equal(world.tabs.length, 1, 'one tab for the conversation');
+  await until(() => world.posted.length === 2, 'the new code to be handed over');
+  assert.deepEqual(world.posted[1].messages.map((m) => m.text), ['Your Contoso sign-in code\nUse 271828 to sign in.']);
+  await world.look();   // the new one is read by now, and the older one is what Gmail lists
   await until(() => !world.tabs[0].open, 'the tab to be closed', 9000);
+  assert.equal(world.posted.length, 2, 'the older code is neither offered nor reported again');
   const opened = world.tabs[0].visited.map((url) => /[?&]message_id=([0-9a-f]+)/.exec(url)[1]);
-  assert.deepEqual(opened, [(1700000000000000001n).toString(16), (1700000000000000002n).toString(16)], 'the older email first, then the newest');
-  assert.deepEqual([...read], ['1700000000000000001', '1700000000000000002']);
+  assert.deepEqual(opened, [(1700000000000000002n).toString(16), (1700000000000000001n).toString(16)], 'the newest email first, then the older one');
+  assert.deepEqual([...read], ['1700000000000000002', '1700000000000000001']);
 
   // Nothing in the conversation is unread now. The next code is its own.
   emails.push({ number: '1700000000000000003', summary: 'Use 314159 to sign in.', at: world.clock + 8 * SECOND });
@@ -716,7 +805,7 @@ test('with Conversation view off, the older code is opened first and then the ne
   world.onTabOpened = (tab, url) => { read.add(BigInt(`0x${/[?&]message_id=([0-9a-f]+)/.exec(url)[1]}`).toString()); gmail(); };
   await world.look();
   await world.look();
-  assert.deepEqual(world.posted.flatMap((p) => p.messages.map((m) => m.text)), ['Your Contoso sign-in code\nUse 314159 to sign in.']);
+  assert.deepEqual(world.posted.slice(2).flatMap((p) => p.messages.map((m) => m.text)), ['Your Contoso sign-in code\nUse 314159 to sign in.']);
   await until(() => world.tabs.length === 2 && !world.tabs[1].open, 'the second tab to be closed');
 });
 
@@ -749,4 +838,111 @@ test('a tab that the user closes, or that Gmail never marks read, is let go', as
   // The conversation is still unread. A look later does not open it again.
   await world.look();
   assert.equal(world.tabs.length, 1);
+});
+
+// --- Gmail's inbox page, kept open while a code is expected --------------------
+
+/** A row of the inbox page, as the content script passes it on. Gmail builds an email's id from the time it arrived. */
+const inboxRow = (at, text, from = 'noreply') => ({ id: ((BigInt(at) << 20n) + 7n).toString(16), from, text });
+const CODE_ROW = 'Your Contoso sign-in code\nUse 577215 to sign in.';
+
+/** The same email in Gmail's list of unread mail. */
+const listedAs = (row, words) => entry({ from: row.from, ...words, number: BigInt(`0x${row.id}`).toString(), at: Number(BigInt(`0x${row.id}`) >> 20n) });
+
+test('while a code is expected Gmail\'s inbox page is open in the background, and a code that shows up there is handed over once', async () => {
+  const words = { from: 'noreply', subject: 'Your Contoso sign-in code', summary: 'Use 906173 to sign in.' };
+  const world = loadBackground({ tabs: true, mailboxes: { 0: feed('me@example.com', [entry({ ...words, at: NOW - 9 * HOUR })], 3) } });
+  const stop = await world.pageWaits();
+  assert.equal(world.inboxTabs.length, 1);
+  assert.equal(world.inboxTabs[0].url, 'https://mail.google.com/mail/u/0/#inbox');
+  assert.equal(world.inboxTabs[0].active, false, 'the tab is not brought to the front');
+  const tabId = world.inboxTabs[0].id;
+  assert.deepEqual(await world.send({ type: 'mail-tab' }, { tabId }), { ok: true, watch: true });
+
+  // A code arrives, behind this morning's unread one. The row has its own words.
+  world.clock += 2 * SECOND;
+  const row = inboxRow(world.clock - SECOND, CODE_ROW);
+  const old = inboxRow(world.clock - 9 * MINUTE, 'Your Contoso sign-in code\nUse 141421 to sign in.');
+  const plain = inboxRow(world.clock - SECOND, 'Lunch?\nShall we meet tomorrow');
+  assert.deepEqual(await world.send({ type: 'mail-rows', rows: [row, old, plain, null, { id: 'x', text: 'code 111111' }] }, { tabId }), { ok: true });
+  assert.deepEqual(world.posted, [{ messages: [{ from: 'noreply', text: CODE_ROW }], skipped: [] }], 'only the one that has just arrived');
+  await world.send({ type: 'mail-rows', rows: [row] }, { tabId });
+  assert.equal(world.posted.length, 1);
+  await stop();
+
+  // A little later Gmail's list has it as well, under the older words. It has been dealt with.
+  world.mailboxes[0] = feed('me@example.com', [listedAs(row, words)], 3);
+  await world.look();
+  await world.look();
+  assert.equal(world.posted.length, 1);
+  assert.deepEqual(world.tabs, [], 'and no tab is opened to read it');
+
+  // Not even after the browser restarted the background script.
+  const again = loadBackground({ tabs: true, session: world.session, mailboxes: world.mailboxes });
+  again.inboxTabs.push({ ...world.inboxTabs[0] });
+  await again.pageWaits();
+  assert.equal(again.inboxTabs.length, 1, 'the tab that is open already is used');
+  await again.send({ type: 'mail-rows', rows: [row] }, { tabId });
+  assert.deepEqual(again.posted, []);
+});
+
+test('only the inbox tab that the extension opened is listened to, and only while the switch is on', async () => {
+  const world = loadBackground({ tabs: true, mailboxes: { 0: feed('me@example.com', [], 3) } });
+  await world.pageWaits();
+  const tabId = world.inboxTabs[0].id;
+  const rows = [inboxRow(world.clock, CODE_ROW)];
+  assert.deepEqual(await world.send({ type: 'mail-tab' }), { ok: true, watch: false }, 'the user\'s own Gmail tab, or any other page');
+  assert.deepEqual(await world.send({ type: 'mail-rows', rows }), { ok: false });
+  assert.deepEqual(await world.send({ type: 'mail-rows', rows }, { tabId, frameId: 3 }), { ok: false });
+  await world.send({ type: 'mail-set', on: false }, { ownPage: true });
+  assert.equal(world.inboxTabs[0].open, false, 'switched off: the tab is closed');
+  assert.deepEqual(await world.send({ type: 'mail-rows', rows }, { tabId }), { ok: false });
+  assert.deepEqual(world.posted, []);
+});
+
+test('the inbox page is closed once no page needs it, and one the user closed stays closed', async () => {
+  const world = loadBackground({ tabs: true, mailboxes: { 0: feed('me@example.com', [], 3) } });
+  await (await world.pageWaits())();
+  assert.equal(world.inboxTabs.length, 1);
+  world.clock += 31 * SECOND;
+  await until(() => !world.inboxTabs[0].open, 'the inbox tab to be closed', 7000);
+
+  // The next page that waits has it opened again.
+  await (await world.pageWaits())();
+  assert.equal(world.inboxTabs.length, 2);
+  world.inboxTabs[1].open = false;   // by the user
+  await world.look();
+  await world.look();
+  assert.equal(world.inboxTabs.length, 2);
+
+  // One the user has gone to is theirs.
+  world.clock += 40 * SECOND;
+  await (await world.pageWaits())();
+  assert.equal(world.inboxTabs.length, 3);
+  world.inboxTabs[2].active = true;
+  world.clock += 40 * SECOND;
+  await until(() => !('inbox' in world.session), 'the tab to be let go', 7000);
+  assert.equal(world.inboxTabs[2].open, true);
+});
+
+test('the inbox that is opened is the one of the account that codes come to, and none when signed out', async () => {
+  const world = loadBackground({ tabs: true, mailboxes: { 0: feed('me@example.com', []), 1: feed('work@example.com', []) } });
+  await world.look();
+  assert.match(world.inboxTabs[0].url, /\/mail\/u\/0\/#inbox$/);
+  world.mailboxes[1] = feed('work@example.com', [codeMail(world)]);
+  world.onTabOpened = () => { world.mailboxes[1] = feed('work@example.com', []); };
+  await world.look();
+  assert.equal(world.posted.length, 1);
+  world.inboxTabs[0].open = false;
+  world.clock += 40 * SECOND;
+  await (await world.pageWaits())();
+  assert.match(world.inboxTabs[1].url, /\/mail\/u\/1\/#inbox$/);
+  await until(() => !world.tabs[0].open, 'the tab to be closed');
+
+  const signedOut = loadBackground({ tabs: true, mailboxes: { 0: 401 } });
+  await signedOut.look();
+  assert.deepEqual(signedOut.inboxTabs, []);
+  const off = loadBackground({ tabs: true, mailOn: false });
+  await (await off.pageWaits())();
+  assert.deepEqual(off.inboxTabs, []);
 });

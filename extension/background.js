@@ -194,12 +194,23 @@ async function handleStatus() {
 // computer, which finds the code. Nothing of the mail is stored here: only
 // which entries were listed, when, and a mark that stands for their words.
 //
-// A conversation that a code was taken from, or whose next code could not be
-// read because an older code in it is unread, is opened in Gmail in a tab in
-// the background, and the tab is closed again once Gmail has marked it read.
-// Otherwise the code email nobody opened would hide the next code in it. With
-// Gmail's Conversation view off, opening marks only the email opened, so the
-// older code is opened first when its address is known, then the newest.
+// When a new email's conversation has an older unread code in it, the list
+// shows the older code. Then the new email is opened in Gmail in a tab in the
+// background, and its code is read there.
+//
+// A conversation that a code was taken from is opened the same way, and the
+// tab is closed again once Gmail has marked it read. Otherwise the code email
+// nobody opened would hide the next code in it. With Gmail's Conversation view
+// off, opening marks only the email opened, so an older code that hid a new
+// one is opened after it, when its address is known.
+//
+// All of that takes seconds, because the list has to be asked for again and
+// again. So Gmail's inbox page is kept open in a tab in the background as well
+// while a code is expected. Gmail adds new mail to it by itself, and the
+// content script in that tab passes on the rows that have just arrived. A row
+// carries its email's own id, so it cannot be mistaken for an older one. The
+// list stays in use next to it: for the other accounts, for a conversation
+// whose row may show another of its emails, and for when Gmail's page changes.
 
 const MAIL_ORIGIN = 'https://mail.google.com';
 const MAIL_ACCESS = { origins: [`${MAIL_ORIGIN}/*`] };
@@ -213,6 +224,12 @@ const MAIL_CLEAR_CHECKS = 15;              // and how many times, before the tab
 const MAIL_CLEAR_MOVE_ON = 5;              // checks before the next email of a conversation is opened anyway
 const MAIL_CLEAR_AT_ONCE = 3;              // tabs open at the same time, at most
 const MAIL_CLEAR_FORGET_MS = 2 * 60 * 1000;
+const MAIL_READ_EVERY_MS = 400;            // how often to ask an opened Gmail tab for the email's text
+const MAIL_READ_TRIES = 60;                // and how many times: Gmail can take a while to load
+const INBOX_IDLE_MS = 30 * 1000;           // Gmail's inbox page is closed when no page has needed it for this long
+const INBOX_FOR_MS = 5 * 60 * 1000;        // and after this long without a break
+const INBOX_CHECK_MS = 5000;
+const STARTED_AT = Date.now();
 
 let mailLook = null;         // the look in progress; pages that wait together share it
 let mailLookedAt = 0;
@@ -221,6 +238,8 @@ let mailWaitingSince = 0;    // when the current stretch of waiting began
 let mailAccounts = { count: MAIL_MAX_ACCOUNTS, at: 0 };
 const mailPrevious = new Map();   // account -> what its list looked like at the last look
 const mailCleared = new Map();    // account -> entries opened to be marked read, until they leave the list
+let mailProblem = null;           // what went wrong at the last look, if anything
+let mailClock = 0;                // how far Gmail's clock is ahead of this computer's
 
 async function mailSwitchedOn() {
   const { mail } = await api.storage.local.get('mail');
@@ -250,7 +269,9 @@ async function readMailbox(index) {
     const feed = Mail.parseFeed(await response.text());
     if (!feed) return { problem: 'signed-out' };   // a sign-in page came back instead
     // Gmail's own clock decides what is recent, so a wrong clock here does not matter.
-    return { feed, now: Date.parse(response.headers.get('date') || '') || Date.now() };
+    const now = Date.parse(response.headers.get('date') || '') || Date.now();
+    mailClock = now - Date.now();
+    return { feed, now };
   } catch {
     return { problem: 'unreachable' };
   } finally {
@@ -283,10 +304,11 @@ async function lookAtMail(pairing) {
   // Asked every time: the switch can be turned off while a page is still waiting.
   if (!await mailSwitchedOn() || !await mailAllowed()) return null;
   const { boxes, problem } = await readMail();
+  mailProblem = problem;
   const { mailSeen } = await api.storage.local.get('mailSeen');
   const known = Array.isArray(mailSeen) ? mailSeen.filter((note) => note && typeof note === 'object') : [];
-  const fresh = [];
-  const skipped = [];
+  let fresh = [];
+  let skipped = [];
   const notes = [];
   const looks = [];
   boxes.forEach((box, index) => {
@@ -300,15 +322,21 @@ async function lookAtMail(pairing) {
     notes.push(...sorted.notes);
     looks.push([key, sorted.look]);
   });
+  // Not again when its code was taken from Gmail's inbox page already.
+  const taken = await takenEmails();
+  const isNew = (item) => !taken.has(Mail.pageId(item.note.id));
+  fresh = fresh.filter(isNew);
+  skipped = skipped.filter(isNew);
   let toClear = [];
   if ((fresh.length || skipped.length) && pairing) {
     const answer = await call(pairing, '/api/mail', {
       method: 'POST',
       body: {
         messages: fresh.map(({ from, text }) => ({ from, text })),
-        // Mail whose code could not be read safely. The companion says why on
-        // the dashboard. The words go along only for a conversation that may be
-        // marked read: the companion says whether they hold a code, and keeps nothing of them.
+        // Mail whose code the list does not show safely. The companion says why
+        // on the dashboard. The words go along only for a conversation whose
+        // new email may be opened to read its code: the companion says whether
+        // the older email holds a code, and keeps nothing of its words.
         skipped: skipped.map(({ from, reason, text, link }) => (reason === 'older' && link ? { from, reason, text } : { from, reason })),
       },
     });
@@ -317,9 +345,11 @@ async function lookAtMail(pairing) {
     if (answer.ok !== true) return { accounts: boxes.map((box) => box.feed.account).filter(Boolean), problem };
     const found = Array.isArray(answer.found) ? answer.found : [];
     const skippedFound = Array.isArray(answer.skippedFound) ? answer.skippedFound : [];
+    const codes = fresh.filter((item, i) => found[i] === true);
+    if (codes.length) await codeTaken(codes.map((item) => Mail.pageId(item.note.id)), codes[0].index);
     toClear = [
-      ...fresh.filter((item, i) => found[i] === true),
-      ...skipped.filter((item, i) => item.reason === 'older' && skippedFound[i] === true),
+      ...codes,
+      ...skipped.filter((item, i) => item.reason === 'older' && skippedFound[i] === true).map((item) => ({ ...item, hidden: true })),
     ].filter((item) => item.link);
   }
   // Everything listed is remembered: an entry is not looked at twice, its
@@ -337,62 +367,230 @@ async function lookAtMail(pairing) {
     const merged = [...known.filter((old) => !notes.some((note) => same(old, note))), ...notes];
     await api.storage.local.set({ mailSeen: merged.slice(-MAIL_SEEN_MAX) });
   }
-  for (const item of toClear) clearConversation(item);
+  for (const item of toClear) openConversation(item, pairing);
   return { accounts: boxes.map((box) => box.feed.account).filter(Boolean), problem };
 }
 
-const mailClearing = new Set();   // entries whose conversation is open in a tab right now
+const mailClearing = new Map();   // entries whose conversation is open in a tab right now, by id
 
 /**
  * Opens a conversation in Gmail in a tab in the background, so that Gmail
  * marks it read, and closes the tab once the conversation has left the list
- * of unread mail. The tab is not brought to the front.
+ * of unread mail. The tab is not brought to the front. For an email that was
+ * hidden behind an older one (`hidden`), its code is read in that tab.
  */
-function clearConversation({ key, index, note, text, link, olderLink }) {
-  if (mailClearing.has(note.id) || mailClearing.size >= MAIL_CLEAR_AT_ONCE) return;
-  mailClearing.add(note.id);
+function openConversation(item, pairing) {
+  const { key, note } = item;
+  if (mailClearing.has(note.id) || (!item.hidden && mailClearing.size >= MAIL_CLEAR_AT_ONCE)) return;
+  // An older email of the conversation may still be loading: this one's code is the one to offer.
+  for (const other of mailClearing.values()) {
+    if (item.hidden && other.key === key && other.note.mark === note.mark && other.note.at < note.at) other.overtaken = true;
+  }
+  mailClearing.set(note.id, item);
   // Noted before the tab opens: the look that sees it gone must allow for it.
   const others = (mailCleared.get(key) || []).filter((gone) => gone.id !== note.id);
   mailCleared.set(key, [...others, { id: note.id, mark: note.mark, since: Date.now() }]);
-  // The older email whose words Gmail shows first, then the newest.
-  const links = [olderLink, link].filter((address, i, all) => address && all.indexOf(address) === i);
-  markRead(links, note.id, index, text).finally(() => mailClearing.delete(note.id));
+  useTab(item, pairing).finally(() => mailClearing.delete(note.id));
 }
 
-/** The words an entry is listed under, put together as the sorting does. */
-const wordsOf = (entry) => [entry.subject, entry.summary].filter(Boolean).join('\n');
+/** The text of one email, from the Gmail tab it was opened in, or null. */
+async function emailInTab(tabId, id) {
+  for (let i = 0; i < MAIL_READ_TRIES; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, MAIL_READ_EVERY_MS));
+    await api.tabs.get(tabId);   // throws once the user has closed the tab
+    // Nobody answers until Gmail has loaded, and then not until it shows the email.
+    const answer = await api.tabs.sendMessage(tabId, { type: 'mail-read', id }, { frameId: 0 }).catch(() => null);
+    if (answer && typeof answer.text === 'string' && answer.text) return answer.text;
+  }
+  return null;
+}
 
-async function markRead(links, id, index, text) {
+/** Reads the code of an email that Gmail's list did not show, and hands it over. */
+async function takeHiddenCode(tabId, item, pairing) {
+  const id = Mail.pageId(item.note.id);
+  const words = id ? await emailInTab(tabId, id).catch(() => null) : null;
+  // It can have been switched off in the meantime.
+  if (!await mailSwitchedOn()) return;
+  if (item.overtaken || (await takenEmails()).has(id)) return;
+  const tell = (body) => call(pairing, '/api/mail', { method: 'POST', body: { messages: [], skipped: [], ...body } });
+  if (words) {
+    const text = [item.subject, words].filter(Boolean).join('\n');
+    const answer = await tell({ messages: [{ from: item.from, text }] });
+    if (answer.ok !== true) return;
+    if (Array.isArray(answer.found) && answer.found[0] === true) {
+      await codeTaken([id], item.index);
+      return;
+    }
+  }
+  await tell({ skipped: [{ from: item.from, reason: 'unread' }] });
+}
+
+/** An entry's time and words. They change when an email of its conversation is read. */
+const faceOf = (at, words) => `${at}\n${words}`;
+const listedFace = (entry) => faceOf(entry.at, [entry.subject, entry.summary].filter(Boolean).join('\n'));
+
+async function useTab(item, pairing) {
+  // The newest email first, then the older one whose words Gmail shows.
+  const links = [item.link, item.olderLink].filter((address, i, all) => address && all.indexOf(address) === i);
   let tab = null;
   try {
+    tab = await api.tabs.create({ url: links[0], active: false });
+  } catch { /* told below */ }
+  try {
+    if (item.hidden) await takeHiddenCode(tab ? tab.id : null, item, pairing);
     let next = 0;
-    let words = text;
+    let face = faceOf(item.note.at, item.text);
     let openedAt = 0;
-    tab = await api.tabs.create({ url: links[next], active: false });
-    for (let check = 0; check < MAIL_CLEAR_CHECKS; check += 1) {
+    for (let check = 0; tab && check < MAIL_CLEAR_CHECKS; check += 1) {
       await new Promise((resolve) => setTimeout(resolve, MAIL_CLEAR_CHECK_MS));
       // Asked of the browser each time: it keeps the background script awake,
       // and says whether the user closed the tab.
       await api.tabs.get(tab.id);
-      const box = await readMailbox(index);
+      const box = await readMailbox(item.index);
       if (!box.feed) continue;
-      const listed = box.feed.entries.find((entry) => entry.id === id);
+      const listed = box.feed.entries.find((entry) => entry.id === item.note.id);
       if (!listed) break;
-      // Gmail lists the conversation under other words once the email that was
+      // Gmail lists the conversation differently once the email that was
       // opened is read. Then the next one is opened, or after a while anyway.
-      if (next + 1 < links.length && (wordsOf(listed) !== words || check - openedAt >= MAIL_CLEAR_MOVE_ON)) {
+      const read = listedFace(listed) !== face;
+      const last = next + 1 === links.length;
+      if (last && read) break;
+      if (!last && (read || check - openedAt >= MAIL_CLEAR_MOVE_ON)) {
         next += 1;
-        words = wordsOf(listed);
+        face = listedFace(listed);
         openedAt = check + 1;
         await api.tabs.update(tab.id, { url: links[next] });
       }
     }
   } catch {
-    // The tab could not be opened, or was closed: the conversation stays as it was.
+    // The tab was closed: the conversation stays as it was.
   } finally {
     if (tab && tab.id != null) await Promise.resolve(api.tabs.remove(tab.id)).catch(() => {});
   }
 }
+
+// --- Gmail's inbox page, open in the background while a code is expected ---
+
+let emailsTaken = null;      // ids of the emails a code was taken from, as a promise of a Set
+let inboxOpening = null;
+let inboxWantedAt = 0;       // when a page last needed it
+let inboxSince = 0;          // when the current stretch of needing it began
+let inboxForCode = false;    // whether a code field, and not only a password field, is part of that stretch
+let inboxTriedFor = 0;       // the stretch it was opened for: a tab the user closes is not opened again in it
+let inboxGuard = null;
+
+/**
+ * The emails a code was taken from. Kept for as long as the browser runs, so
+ * that a code is not offered a second time after this script was restarted.
+ */
+function takenEmails() {
+  if (!emailsTaken) {
+    emailsTaken = api.storage.session.get('mailTaken')
+      .then(({ mailTaken }) => new Set(Array.isArray(mailTaken) ? mailTaken : []))
+      .catch(() => new Set());
+  }
+  return emailsTaken;
+}
+
+/** Remembers the emails, and the account they came to: its inbox is the one to open next time. */
+async function codeTaken(ids, index) {
+  const taken = await takenEmails();
+  ids.forEach((id) => taken.add(id));
+  await api.storage.session.set({ mailTaken: [...taken].slice(-100) }).catch(() => {});
+  const { mailIndex } = await api.storage.local.get('mailIndex');
+  if (mailIndex !== index) await api.storage.local.set({ mailIndex: index });
+}
+
+async function openInbox() {
+  const { inbox } = await api.storage.session.get('inbox');
+  return inbox && typeof inbox.tabId === 'number' ? inbox : null;
+}
+
+/** A page needs codes: has Gmail's inbox page opened, unless it is open already. */
+function wantInbox(codeField) {
+  const now = Date.now();
+  // A code field after a password field counts as new: the page left open on
+  // the password may have used up the five minutes by the time the code is due.
+  if (now - inboxWantedAt > INBOX_IDLE_MS || (codeField && !inboxForCode)) {
+    inboxSince = now;
+    inboxForCode = codeField;
+  }
+  inboxWantedAt = now;
+  if (inboxOpening || inboxTriedFor === inboxSince) return;
+  inboxOpening = bringInbox().catch(() => {}).finally(() => { inboxOpening = null; });
+}
+
+async function bringInbox() {
+  if (mailLook) await mailLook;   // says whether the browser is signed in to Gmail
+  if (mailProblem || !await mailSwitchedOn() || !await mailAllowed()) return;
+  inboxTriedFor = inboxSince;
+  const open = await openInbox();
+  if (!open || !await api.tabs.get(open.tabId).catch(() => null)) {
+    const { mailIndex } = await api.storage.local.get('mailIndex');
+    const index = Number.isInteger(mailIndex) ? mailIndex : 0;
+    const tab = await api.tabs.create({ url: `${MAIL_ORIGIN}/mail/u/${index}/#inbox`, active: false });
+    await api.storage.session.set({ inbox: { tabId: tab.id, index } });
+  }
+  guardInbox();
+}
+
+/** Closes the inbox page once no page needs it. Asking about the tab also keeps this script awake until then. */
+function guardInbox() {
+  if (inboxGuard) return;
+  inboxGuard = setInterval(async () => {
+    const open = await openInbox().catch(() => null);
+    const tab = open && await api.tabs.get(open.tabId).catch(() => null);
+    const now = Date.now();
+    const needed = now - Math.max(inboxWantedAt, STARTED_AT) < INBOX_IDLE_MS
+      && now - Math.max(inboxSince, STARTED_AT) < INBOX_FOR_MS;
+    if (!tab || !needed) await closeInbox();
+  }, INBOX_CHECK_MS);
+}
+
+async function closeInbox() {
+  clearInterval(inboxGuard);
+  inboxGuard = null;
+  const open = await openInbox().catch(() => null);
+  if (!open) return;
+  await api.storage.session.remove('inbox');
+  const tab = await api.tabs.get(open.tabId).catch(() => null);
+  // A tab the user has gone to is theirs now.
+  if (tab && !tab.active) await Promise.resolve(api.tabs.remove(open.tabId)).catch(() => {});
+}
+
+/** Whether a message comes from the inbox page that was opened here. */
+async function fromInbox(sender) {
+  if (inboxOpening) await inboxOpening;
+  const open = await openInbox();
+  return open && sender.tab && sender.tab.id === open.tabId && sender.frameId === 0 ? open : null;
+}
+
+/** Emails that have just arrived, from the inbox page. Those with a code go to the companion. */
+async function handleMailRows(message, sender) {
+  const open = await fromInbox(sender);
+  const pairing = await getPairing();
+  if (!open || !pairing || !Array.isArray(message.rows) || !await mailSwitchedOn()) return { ok: false };
+  const taken = await takenEmails();
+  const now = Date.now() + mailClock;
+  const rows = message.rows
+    .filter((row) => row && typeof row.text === 'string' && /\p{Nd}/u.test(row.text) && !taken.has(row.id))
+    .map((row) => ({ ...row, at: Mail.arrivedAt(row.id) }))
+    .filter((row) => row.at != null && now - row.at < FRESH_MS && row.at - now < 60 * 1000)
+    .sort((x, y) => x.at - y.at)   // the newest last, as they would have come in
+    .slice(-20);
+  if (!rows.length) return { ok: true };
+  const answer = await call(pairing, '/api/mail', {
+    method: 'POST',
+    body: { messages: rows.map(({ from, text }) => ({ from: typeof from === 'string' ? from : '', text })), skipped: [] },
+  });
+  const found = Array.isArray(answer.found) ? answer.found : [];
+  const codes = rows.filter((row, i) => found[i] === true);
+  if (codes.length) await codeTaken(codes.map((row) => row.id), open.index);
+  return { ok: answer.ok === true };
+}
+
+// A tab that was open when this script was last stopped is still looked after.
+openInbox().then((open) => { if (open) guardInbox(); }, () => {});
 
 function startLook(pairing) {
   if (!mailLook) {
@@ -417,6 +615,7 @@ function lookIfDue(pairing, codeField = true) {
     every = now - mailWaitingSince < MAIL_QUICK_FOR_MS ? MAIL_QUICK_MS : MAIL_SLOW_MS;
   }
   if (!mailLook && now - mailLookedAt >= every) startLook(pairing);
+  wantInbox(codeField);
 }
 
 /**
@@ -452,6 +651,7 @@ async function handleMailSet(message) {
     mailAccounts = { count: MAIL_MAX_ACCOUNTS, at: 0 };
     mailPrevious.clear();
     mailCleared.clear();
+    await closeInbox();
   }
   return { ok: true };
 }
@@ -468,6 +668,8 @@ async function handleMessage(message, sender) {
     // From content scripts on web pages.
     case 'poll': return handlePoll(message);
     case 'sign-in': return handleSignIn();
+    case 'mail-tab': return { ok: true, watch: !!await fromInbox(sender) };
+    case 'mail-rows': return handleMailRows(message, sender);
     case 'used': return handleUsed(message);
     case 'pair-offer': return handlePairOffer(message, sender);
     // From the extension's own popup only.
