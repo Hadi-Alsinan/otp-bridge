@@ -60,7 +60,8 @@ companion on the same computer. See [Codes from Gmail](#5-codes-from-gmail).
 
 ## What you need
 
-- A computer with [Node.js](https://nodejs.org) 18 or newer (install the LTS version).
+- A computer with [Node.js](https://nodejs.org) 18 or newer (install the LTS version). The OTP Bridge
+  app for Mac brings its own.
 - Chrome, Edge, Brave or another Chromium browser. Firefox works with a limitation described below.
 - An iPhone with the Shortcuts app, or an Android phone.
 - The phone and the computer on the same network: the same Wi-Fi, or the computer on the phone's hotspot.
@@ -71,7 +72,13 @@ It takes about five minutes.
 
 ### 1. Start the companion
 
-Get the project first. With Git:
+**On a Mac, the easiest way is the OTP Bridge app** (macOS 13.5 or newer). Download the file ending
+in `-mac.zip` from the [latest release](https://github.com/Hadi-Alsinan/otp-bridge/releases/latest),
+open **OTP Bridge** and click **Install**. The app brings its own Node.js, so nothing else has to be
+installed. It sets OTP Bridge up to start by itself when you log in, and opens the dashboard. Then
+go on with step 2. The dashboard shows where the extension's folder is, and how to reach it.
+
+Otherwise, get the project first. With Git:
 
 ```sh
 git clone https://github.com/Hadi-Alsinan/otp-bridge.git
@@ -241,7 +248,7 @@ If a website refuses a code that came from Gmail, read the code from the email.
 ### 6. Let it start by itself
 
 On the dashboard, switch on **Start OTP Bridge when I log in**. From then on it runs quietly in the
-background and you do not need the terminal window.
+background and you do not need the terminal window. The Mac app has already switched this on.
 
 ## Using it
 
@@ -353,6 +360,7 @@ push and pull request; the badge at the top of this page shows the latest result
 | Codes from Gmail | Automated tests with a stand-in for Gmail, one of them in a real browser: the switch, an email arriving, the code offered and filled in. It has been used with one real Gmail account, in Arc, and how Gmail lists conversations was measured there with test emails. The rule that compares Gmail's count before and after an email arrives was run there as well: a code in a conversation of its own was offered 5 seconds after the email arrived, and a second code that joined that conversation while the first was unread was left alone. With the first email archived unread, Gmail listed the second as a new conversation under the first one's words; that is the first case under "It can offer an older code". Marking code emails read was tried on that account (Conversation view off): the background tab opened and Gmail marked the email it opened read, but only that one, so an older unread code stayed in front. Reading a hidden code in the background tab was added after this. On the same account, in Ardia, a tab opened that way showed the text of the right email within six seconds. A real code hidden behind an older one was then offered 9 seconds after it reached Gmail. The inbox page that is kept open in the background was added after that to make this quicker. A real code that joined a conversation with an older unread code in it was then offered 3.3 seconds after it reached Gmail. That is one measurement on one account |
 | Firefox | Not run. The extension is written to the cross-browser rules but has not been loaded in Firefox |
 | Windows and macOS | The launch scripts and start at login run on Windows and macOS build machines. The companion has been used on one Mac. It has not been used on a real Windows PC |
+| The Mac app | Its Node.js (24.24.0, signed again with fewer permissions) passes the unit tests and the browser tests on an Apple silicon Mac. Each screen of its window was drawn and looked at, in light and dark mode. Installing with it is run on Apple silicon and Intel build machines: over a copy set up from the download, and again over its own running copy. It has not yet been installed on a Mac that someone uses, or opened after being downloaded |
 | Android | Not run on a phone. The steps follow published guides for the forwarding apps; the companion is tested with the requests these send (JSON, form fields, plain text) |
 | The iPhone shortcut | Built and signed on a Mac with Apple's tool; tests check what it contains and that the companion serves it. An earlier version, without the check on the phone, was added and used on one iPhone. The current version, with the check and the single automation, has not been tried on a phone |
 
@@ -393,10 +401,14 @@ line or two, and the email has to be unread and in the inbox.
 
 To update, replace the folder with the new version, run `node companion/cli.js stop`, start it
 again, and click the reload button for OTP Bridge on the browser's extensions page. If start at
-login is on, switch it off and on again so the background copy is replaced.
+login is on, switch it off and on again so the background copy is replaced. With the Mac app, open
+the new version and click **Update**, then click the reload button on the extensions page.
 
 To remove it, switch off start at login, run `node companion/cli.js stop`, remove the extension
 from the browser, delete the automation and the shortcut on the phone, and delete the settings folder.
+With the Mac app, switch off start at login on the dashboard and delete the folder
+`~/Library/Application Support/otp-bridge` (in Finder: **Go**, **Go to Folder**); OTP Bridge then
+stops when you log out. The extension and the phone's automation are removed as above.
 
 ## For developers
 
@@ -405,7 +417,8 @@ companion/cli.js          entry point
 companion/lib/            server, code parser, in-memory store, settings, start at login
 companion/web/            dashboard, phone setup page, practice page
 extension/                the browser extension (Manifest V3, no build step)
-scripts/                  builds the icons and the iPhone shortcut
+mac/                      the Mac app that installs it, in Swift
+scripts/                  builds the icons, the iPhone shortcut and the Mac app
 test/                     unit tests
 e2e/                      browser tests with Playwright
 ```
@@ -418,6 +431,7 @@ npm install         # only for the browser tests
 npx playwright install chromium
 npm run test:e2e
 npm run shortcut    # rebuild and sign the iPhone shortcut (needs a Mac signed in to iCloud)
+npm run mac-app     # build the Mac app (needs Xcode; signing is explained in the script)
 ```
 
 ## Contributing

@@ -117,3 +117,45 @@ jobs:
         run: |
           node companion/cli.js autostart off || true
           node companion/cli.js stop || true
+
+  mac-app:
+    name: Mac app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # An Apple silicon Mac, and an Intel Mac (GitHub offers these until August 2027).
+        os: [macos-latest, macos-15-intel]
+    env:
+      APP: mac/build/OTP Bridge.app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: echo "SETTINGS=$HOME/Library/Application Support/otp-bridge" >> "$GITHUB_ENV"
+      - name: Build the app
+        run: npm run mac-app
+      - name: The app's Node.js passes the unit tests
+        run: '"$APP/Contents/Helpers/node" --test'
+      - name: Someone has already set it up from the download, with start at login on
+        run: |
+          node companion/cli.js autostart on
+          sleep 6
+          node companion/cli.js status
+      - name: Install with the app
+        run: '"$APP/Contents/MacOS/OTP Bridge" --install'
+      - name: The login item now runs the app's Node.js, and a test code arrives
+        run: |
+          plutil -extract ProgramArguments.0 raw "$HOME/Library/LaunchAgents/com.otpbridge.companion.plist" | grep -Fx "$SETTINGS/runtime/OTP Bridge"
+          "$SETTINGS/runtime/OTP Bridge" "$SETTINGS/app/companion/cli.js" status
+          "$SETTINGS/runtime/OTP Bridge" "$SETTINGS/app/companion/cli.js" test
+      - name: Install again over the running copy, as an update does
+        run: |
+          "$APP/Contents/MacOS/OTP Bridge" --install
+          "$SETTINGS/runtime/OTP Bridge" "$SETTINGS/app/companion/cli.js" status
+      - name: Clean up
+        if: always()
+        run: |
+          node companion/cli.js autostart off || true
+          node companion/cli.js stop || true

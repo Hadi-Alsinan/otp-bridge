@@ -1,6 +1,6 @@
 {
   "name": "otp-bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Fill in verification codes sent to your phone with one click, in any browser on Mac and Windows.",
   "keywords": ["otp", "sms", "verification-code", "two-factor", "autofill", "browser-extension", "iphone", "android"],
@@ -22,7 +22,8 @@
     "test": "node --test",
     "test:e2e": "node e2e/run.js",
     "icons": "node scripts/make-icons.js",
-    "shortcut": "node scripts/make-shortcut.js"
+    "shortcut": "node scripts/make-shortcut.js",
+    "mac-app": "node scripts/make-mac-app.js"
   },
   "engines": {
     "node": ">=18"

@@ -254,6 +254,7 @@ function createAutostart(options) {
 
 module.exports = {
   LABEL,
+  INSTALL_ITEMS,
   createAutostart,
   launchAgentPlist,
   windowsHiddenLauncher,
