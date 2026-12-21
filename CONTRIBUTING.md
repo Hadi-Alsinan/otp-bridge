@@ -41,7 +41,8 @@ npm run test:e2e                    # browser tests with the real extension
 ```
 
 Every push and pull request runs the unit tests on Windows, macOS and Linux with Node.js 18, 20
-and 22, and the browser tests on all three systems. A pull request has to pass them.
+and 22, and the browser tests on all three systems. It also builds the Mac app and installs with
+it on an Apple silicon and an Intel Mac. A pull request has to pass them.
 
 ## Where things are
 
@@ -50,7 +51,8 @@ companion/cli.js          entry point
 companion/lib/            server, code parser, in-memory store, settings, start at login
 companion/web/            dashboard, phone setup page, practice page
 extension/                the browser extension (Manifest V3, no build step)
-scripts/                  builds the icons and the iPhone shortcut
+mac/                      the Mac app that installs it, in Swift
+scripts/                  builds the icons, the iPhone shortcut and the Mac app
 test/                     unit tests
 e2e/                      browser tests with Playwright
 ```
@@ -109,6 +111,19 @@ npm run shortcut
 If you change the script on Windows or Linux, say so in the pull request and a maintainer will
 sign the file. The signature expires after about a year; the note at the top of the script has the
 details.
+
+## The Mac app
+
+`mac/` holds a small Swift app that installs OTP Bridge on a Mac with the Node.js it brings along.
+`mac/Sources/Installer.swift` says what it does. Build it on a Mac with Xcode:
+
+```sh
+npm run mac-app
+```
+
+Without an Apple Developer ID certificate the app is signed for your own Mac only, which is enough
+to try it. A release is signed and notarized by a maintainer; the note at the top of
+`scripts/make-mac-app.js` has the details.
 
 ## Security problems
 

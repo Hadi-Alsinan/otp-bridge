@@ -140,6 +140,8 @@
     $('#num-browser').className = 'num' + (ok ? ' done' : '');
     $('#num-browser').textContent = ok ? '✓' : '1';
     if (state.extensionPath) $('#extension-path').textContent = state.extensionPath;
+    // The folder window in Chrome hides ~/Library, where an installed copy keeps the extension.
+    $('#extension-path-hidden').hidden = !(state.platform === 'darwin' && /\/Library\//.test(state.extensionPath || ''));
 
     var other = $('#browser-other');
     if (extensionMismatch && !ok) {

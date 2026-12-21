@@ -1,0 +1,44 @@
+'use strict';
+
+// The Mac app (mac/) is written in Swift, but it works with the companion's
+// files and the folders the companion uses. These checks keep the two in step
+// on every system; the app itself is built and run on Macs by the "Mac app"
+// jobs in .github/workflows/ci.yml.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { LABEL, createAutostart } = require('../companion/lib/autostart');
+const { defaultConfigDir } = require('../companion/lib/config');
+
+const mac = path.join(__dirname, '..', 'mac');
+const installer = fs.readFileSync(path.join(mac, 'Sources', 'Installer.swift'), 'utf8');
+
+test('the app looks for the same login item and settings folder as the companion', () => {
+  const home = '/Users/sam';
+  const settings = defaultConfigDir({}, 'darwin', home);
+  // On Windows, path.join writes the Mac's paths with backslashes; Swift has forward slashes.
+  const underHome = path.relative(home, settings).split(path.sep).join('/');
+  assert.ok(installer.includes(`"${underHome}"`), `Installer.swift should use ${underHome} for the settings folder`);
+  assert.ok(installer.includes('environment["OTP_BRIDGE_HOME"]'), 'Installer.swift should honour OTP_BRIDGE_HOME as the companion does');
+  assert.ok(installer.includes(`"Library/LaunchAgents/${LABEL}.plist"`), `Installer.swift should look for ${LABEL}.plist`);
+
+  const { paths } = createAutostart({ platform: 'darwin', configDir: settings, appRoot: '/elsewhere', home, uid: 501, exec() {} });
+  assert.equal(path.relative(settings, paths.installDir), 'app');
+  assert.ok(installer.includes('settings.appendingPathComponent("app", isDirectory: true)'),
+    'Installer.swift should read the installed version from the folder start at login copies into');
+});
+
+test('the bundled Node.js asks only for what Apple notarizes', () => {
+  const entitlements = fs.readFileSync(path.join(mac, 'node.entitlements'), 'utf8');
+  assert.match(entitlements, /com\.apple\.security\.cs\.allow-jit/);
+  assert.doesNotMatch(entitlements, /get-task-allow/, 'notarization refuses an app that can be debugged');
+});
+
+test('the app description gets its version and oldest macOS from the build', () => {
+  const plist = fs.readFileSync(path.join(mac, 'Info.plist'), 'utf8');
+  assert.equal((plist.match(/__VERSION__/g) || []).length, 2);
+  assert.match(plist, /<key>LSMinimumSystemVersion<\/key>\s*<string>__MINIMUM_MACOS__<\/string>/);
+  assert.match(plist, /<key>CFBundleExecutable<\/key>\s*<string>OTP Bridge<\/string>/);
+});

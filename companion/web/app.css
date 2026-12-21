@@ -221,6 +221,7 @@ textarea { width: 100%; min-height: 78px; resize: vertical; }
   user-select: all;
   -webkit-user-select: all;
 }
+.copy-row + .hint { margin-top: 6px; }
 
 .hint { color: var(--muted); font-size: 13px; }
 .spaced { margin-top: 12px; }

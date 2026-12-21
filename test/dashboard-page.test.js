@@ -26,8 +26,11 @@ function anything(initial = {}) {
   });
 }
 
-/** Renders the dashboard for a phone in the given state and returns what it says about it. */
-async function phoneSection(phone, network = {}) {
+/**
+ * Runs the dashboard's script against the companion's state, changed by
+ * `changes`, and returns the stand-in for `document.querySelector`.
+ */
+async function renderDashboard({ phone = {}, network = {}, ...changes } = {}) {
   const state = {
     ok: true, now: Date.now(), version: '1.0.0', computerName: 'study-pc', platform: 'darwin', port: 4812,
     pairing: { baseUrl: 'http://127.0.0.1:4812', token: 'LOCAL' },
@@ -41,6 +44,7 @@ async function phoneSection(phone, network = {}) {
     extension: { lastSeenAt: null, client: null }, extensionPath: null,
     settings: { clipboard: false, clipboardSupported: true }, autostart: { supported: false },
     rev: 0, codes: [], activity: [],
+    ...changes,
   };
   const elements = new Map();
   const element = (selector) => {
@@ -62,6 +66,12 @@ async function phoneSection(phone, network = {}) {
     setInterval() {}, setTimeout, clearTimeout,
   });
   await new Promise((resolve) => setTimeout(resolve, 20));
+  return element;
+}
+
+/** Renders the dashboard for a phone in the given state and returns what it says about it. */
+async function phoneSection(phone, network = {}) {
+  const element = await renderDashboard({ phone, network });
   return {
     state: element('#state-phone').textContent,
     warning: element('#phone-stale').hidden ? null : element('#phone-stale').textContent,
@@ -106,4 +116,20 @@ test('no advice before the phone is set up, or for messages sent from this compu
   const local = await phoneSection({ ...SET_UP, host: '127.0.0.1:4812' });
   assert.equal(local.state, 'Set up');
   assert.equal(local.advice, null);
+});
+
+// After the Mac app installs it, or start at login is switched on, the extension
+// lives in ~/Library, which the folder window in Chrome does not show.
+test('on a Mac, an extension folder inside Library comes with a way to reach it', async () => {
+  const installed = await renderDashboard({
+    platform: 'darwin', extensionPath: '/Users/sam/Library/Application Support/otp-bridge/app/extension',
+  });
+  assert.equal(installed('#extension-path').textContent, '/Users/sam/Library/Application Support/otp-bridge/app/extension');
+  assert.equal(installed('#extension-path-hidden').hidden, false);
+
+  const downloaded = await renderDashboard({ platform: 'darwin', extensionPath: '/Users/sam/Downloads/otp-bridge/extension' });
+  assert.equal(downloaded('#extension-path-hidden').hidden, true);
+
+  const windows = await renderDashboard({ platform: 'win32', extensionPath: 'C:\\Users\\sam\\AppData\\Roaming\\otp-bridge\\app\\extension' });
+  assert.equal(windows('#extension-path-hidden').hidden, true);
 });
