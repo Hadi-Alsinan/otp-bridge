@@ -42,3 +42,21 @@ test('the app description gets its version and oldest macOS from the build', () 
   assert.match(plist, /<key>LSMinimumSystemVersion<\/key>\s*<string>__MINIMUM_MACOS__<\/string>/);
   assert.match(plist, /<key>CFBundleExecutable<\/key>\s*<string>OTP Bridge<\/string>/);
 });
+
+test('every sound the window plays is in mac/Sounds', () => {
+  const player = fs.readFileSync(path.join(mac, 'Sources', 'GuideSound.swift'), 'utf8');
+  const sounds = [...player.matchAll(/^\s*case (\w+)\b/gm)].map((m) => m[1]);
+  assert.deepEqual(sounds, ['intro', 'tick', 'success']);
+  for (const sound of sounds) assert.ok(fs.existsSync(path.join(mac, 'Sounds', `${sound}.wav`)), `${sound}.wav is missing`);
+});
+
+test('what the window borrows from Shelf keeps its MIT notice, in the source and in the app', () => {
+  const notice = fs.readFileSync(path.join(mac, 'THIRD-PARTY-NOTICES.md'), 'utf8');
+  assert.match(notice, /Copyright \(c\) 2026 Turki Faisal/);
+  assert.match(notice, /Permission is hereby granted, free of charge/);
+  const build = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'make-mac-app.js'), 'utf8');
+  assert.match(build, /THIRD-PARTY-NOTICES\.md/, 'the build should copy the notice into the app');
+  for (const file of ['GuideEffects.swift', 'GuideSound.swift', 'GuideView.swift', 'AppDelegate.swift']) {
+    assert.match(fs.readFileSync(path.join(mac, 'Sources', file), 'utf8'), /Shelf.*MIT/, `${file} should say what it adapts from Shelf`);
+  }
+});

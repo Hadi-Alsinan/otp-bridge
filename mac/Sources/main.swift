@@ -1,11 +1,11 @@
-import Foundation
+import AppKit
 
 // `OTP Bridge --install` installs without opening a window, the way the tests
 // run it. Anything else opens the window.
 if CommandLine.arguments.dropFirst().contains("--install") {
     let installer = Installer.forThisApp()
     do {
-        try installer.install { print($0 + "…") }
+        try installer.install { print($0.doing + "…") }
         print("OTP Bridge \(installer.bundledVersion) is installed and running.")
         exit(0)
     } catch {
@@ -14,4 +14,7 @@ if CommandLine.arguments.dropFirst().contains("--install") {
     }
 }
 
-OTPBridgeApp.main()
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()

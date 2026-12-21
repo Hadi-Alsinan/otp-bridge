@@ -115,7 +115,9 @@ details.
 ## The Mac app
 
 `mac/` holds a small Swift app that installs OTP Bridge on a Mac with the Node.js it brings along.
-`mac/Sources/Installer.swift` says what it does. Build it on a Mac with Xcode:
+`mac/Sources/Installer.swift` says what it does. Its window follows the welcome guide of
+[Shelf](https://github.com/lltrx/shelf-clipboard), whose sounds and effects it borrows under Shelf's
+MIT licence; `mac/THIRD-PARTY-NOTICES.md` lists them. Build it on a Mac with Xcode:
 
 ```sh
 npm run mac-app
