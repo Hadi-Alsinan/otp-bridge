@@ -157,6 +157,9 @@ async function main() {
     });
   }
   fs.copyFileSync(path.join(macDir, 'AppIcon.icns'), path.join(contents, 'Resources', 'AppIcon.icns'));
+  // The window's sounds, and the notice for what it borrows from Shelf.
+  fs.cpSync(path.join(macDir, 'Sounds'), path.join(contents, 'Resources', 'Sounds'), { recursive: true });
+  fs.copyFileSync(path.join(macDir, 'THIRD-PARTY-NOTICES.md'), path.join(contents, 'Resources', 'Third-party notices.txt'));
 
   const identity = signingIdentity();
   console.log(identity === '-' ? 'Signing for this Mac only (no Developer ID certificate found)' : `Signing with ${identity}`);

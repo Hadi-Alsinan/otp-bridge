@@ -59,14 +59,29 @@ struct Installer {
         return Status(installedVersion: installed, running: running)
     }
 
-    func install(step: (String) -> Void) throws {
-        step("Stopping the copy that is running")
+    /// The steps of an install, in order. The window ticks them off one by one.
+    enum Step: Int, CaseIterable {
+        case stop, copy, register, start
+
+        var doing: String {
+            switch self {
+            case .stop: return "Stopping the copy that is running"
+            case .copy: return "Copying OTP Bridge to this Mac"
+            case .register: return "Switching on start at login"
+            case .start: return "Starting OTP Bridge"
+            }
+        }
+    }
+
+    /// Runs the steps in order. `step` is told as each one begins.
+    func install(step: (Step) -> Void) throws {
+        step(.stop)
         try check(run(bundledNode, [bundledCLI, "stop"]), "OTP Bridge could not be stopped")
-        step("Copying OTP Bridge to this Mac")
+        step(.copy)
         try copyRuntime()
-        step("Switching on start at login")
+        step(.register)
         try check(run(runtimeNode, [bundledCLI, "autostart", "on"]), "Start at login could not be switched on")
-        step("Starting OTP Bridge")
+        step(.start)
         try waitUntilRunning()
     }
 
