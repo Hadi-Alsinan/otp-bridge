@@ -2,7 +2,8 @@
 
 /*
  * Renders companion/web/icon.svg into the PNG sizes the browser extension
- * needs, and on a Mac also into mac/AppIcon.icns for the Mac app. Run with
+ * needs, into windows/AppIcon.ico and windows/AppIcon.png for the Windows
+ * app, and on a Mac also into mac/AppIcon.icns for the Mac app. Run with
  * `npm run icons` after changing the SVG (needs Playwright).
  */
 const fs = require('node:fs');
@@ -27,6 +28,34 @@ async function renderMacIcon(browser, size, file) {
   await page.close();
 }
 
+async function renderPng(browser, size) {
+  const page = await browser.newPage({ viewport: { width: size, height: size }, deviceScaleFactor: 1 });
+  await page.setContent(`<!doctype html><style>html,body{margin:0;background:transparent}svg{display:block;width:${size}px;height:${size}px}</style>${svg}`);
+  const png = await page.screenshot({ omitBackground: true });
+  await page.close();
+  return png;
+}
+
+// A Windows icon file holds the icon at each size Windows asks for, here as PNG images.
+function icoFile(pngs) {
+  const header = Buffer.alloc(6 + 16 * pngs.length);
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2);              // an icon, not a cursor
+  header.writeUInt16LE(pngs.length, 4);
+  let offset = header.length;
+  pngs.forEach(({ size, png }, i) => {
+    const entry = 6 + 16 * i;
+    header.writeUInt8(size >= 256 ? 0 : size, entry);        // 0 means 256
+    header.writeUInt8(size >= 256 ? 0 : size, entry + 1);
+    header.writeUInt16LE(1, entry + 4);    // colour planes
+    header.writeUInt16LE(32, entry + 6);   // bits per pixel
+    header.writeUInt32LE(png.length, entry + 8);
+    header.writeUInt32LE(offset, entry + 12);
+    offset += png.length;
+  });
+  return Buffer.concat([header, ...pngs.map(({ png }) => png)]);
+}
+
 (async () => {
   fs.mkdirSync(outDir, { recursive: true });
   const browser = await chromium.launch();
@@ -37,6 +66,12 @@ async function renderMacIcon(browser, size, file) {
       await page.screenshot({ path: path.join(outDir, `icon${size}.png`), omitBackground: true });
       await page.close();
     }
+    const windowsDir = path.join(root, 'windows');
+    const pngs = [];
+    for (const size of [16, 20, 24, 32, 40, 48, 64, 256]) pngs.push({ size, png: await renderPng(browser, size) });
+    fs.writeFileSync(path.join(windowsDir, 'AppIcon.ico'), icoFile(pngs));
+    fs.writeFileSync(path.join(windowsDir, 'AppIcon.png'), pngs[pngs.length - 1].png);
+    console.log(`Windows app icon written to ${path.join(windowsDir, 'AppIcon.ico')}`);
     if (process.platform === 'darwin') {
       const iconset = fs.mkdtempSync(path.join(os.tmpdir(), 'otp-bridge-')) + '/AppIcon.iconset';
       fs.mkdirSync(iconset);

@@ -1,0 +1,5 @@
+# The C runtime goes into the app, so it runs on a PC without the Visual C++
+# Redistributable. Cargo reads this when it runs in this folder, as
+# scripts/make-windows-app.js does.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

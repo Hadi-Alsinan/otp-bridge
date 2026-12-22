@@ -159,3 +159,86 @@ jobs:
         run: |
           node companion/cli.js autostart off || true
           node companion/cli.js stop || true
+
+  windows-app:
+    name: Windows app
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            windows/target
+          key: windows-app-${{ hashFiles('windows/Cargo.lock') }}
+      - name: The app's own tests
+        working-directory: windows
+        run: cargo test --locked
+      - name: Build the app
+        run: npm run windows-app
+      - name: The app's Node.js passes the unit tests
+        run: windows/build/payload/node.exe --test
+      - name: Install by clicking through the window
+        run: |
+          $app = (Get-Item windows/build/OTP-Bridge-*-windows.exe).FullName
+          ./windows/tests/click-through.ps1 -App $app -Pictures windows/build/pictures
+          $settings = Join-Path $env:APPDATA 'otp-bridge'
+          & (Join-Path $settings 'runtime/OTP Bridge.exe') (Join-Path $settings 'app/companion/cli.js') status
+          if ($LASTEXITCODE -ne 0) { throw 'OTP Bridge is not running after the install.' }
+      - name: Someone has set it up from the download instead, with start at login on
+        run: |
+          node companion/cli.js stop
+          node companion/cli.js autostart on
+          if ($LASTEXITCODE -ne 0) { throw 'Could not switch on start at login.' }
+          cscript.exe //nologo (Join-Path $env:APPDATA 'Microsoft/Windows/Start Menu/Programs/Startup/OTP Bridge.wsf')
+          Start-Sleep -Seconds 6
+          node companion/cli.js status
+          if ($LASTEXITCODE -ne 0) { throw 'OTP Bridge did not start.' }
+      - name: Install with the app, without its window
+        run: |
+          function Install {
+            $app = (Get-Item windows/build/OTP-Bridge-*-windows.exe).FullName
+            # Not -Wait, which would wait for OTP Bridge as well: the install leaves it running.
+            $run = Start-Process -FilePath $app -ArgumentList '--install' -PassThru -NoNewWindow `
+              -RedirectStandardOutput install-out.txt -RedirectStandardError install-errors.txt
+            $run.WaitForExit()
+            Get-Content install-out.txt, install-errors.txt
+            if ($run.ExitCode -ne 0) { throw "The install failed (code $($run.ExitCode))." }
+          }
+          $settings = Join-Path $env:APPDATA 'otp-bridge'
+          $runtime = Join-Path $settings 'runtime\OTP Bridge.exe'
+          $cli = Join-Path $settings 'app\companion\cli.js'
+          Install
+          # The login item now runs the app's Node.js.
+          $launcher = Get-Content -Raw (Join-Path $env:APPDATA 'Microsoft/Windows/Start Menu/Programs/Startup/OTP Bridge.wsf')
+          $command = [regex]::Unescape([regex]::Match($launcher, 'shell\.Run\("(.*)", 0, false\)').Groups[1].Value)
+          Write-Output "The login item runs: $command"
+          if (-not $command.StartsWith("`"$runtime`"")) { throw "The login item does not run $runtime." }
+          & $runtime $cli status
+          if ($LASTEXITCODE -ne 0) { throw 'OTP Bridge is not running.' }
+          & $runtime $cli test
+          if ($LASTEXITCODE -ne 0) { throw 'The test code did not arrive.' }
+          # Again, over its own running copy, as an update does.
+          Install
+          & $runtime $cli status
+          if ($LASTEXITCODE -ne 0) { throw 'OTP Bridge is not running after installing again.' }
+      - name: Clean up
+        if: always()
+        run: |
+          node companion/cli.js autostart off
+          node companion/cli.js stop
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-app
+          path: |
+            windows/build/OTP-Bridge-*-windows.exe
+            windows/build/pictures
+          if-no-files-found: ignore
