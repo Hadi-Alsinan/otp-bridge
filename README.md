@@ -61,7 +61,7 @@ companion on the same computer. See [Codes from Gmail](#5-codes-from-gmail).
 ## What you need
 
 - A computer with [Node.js](https://nodejs.org) 18 or newer (install the LTS version). The OTP Bridge
-  app for Mac brings its own.
+  apps for Mac and Windows bring their own.
 - Chrome, Edge, Brave or another Chromium browser. Firefox works with a limitation described below.
 - An iPhone with the Shortcuts app, or an Android phone.
 - The phone and the computer on the same network: the same Wi-Fi, or the computer on the phone's hotspot.
@@ -79,6 +79,16 @@ nothing else has to be installed, and it sets OTP Bridge up to start by itself w
 last screen opens the dashboard; go on with step 2 there. The dashboard shows where the extension's
 folder is, and how to reach it. The first release with the app is still being prepared; until it is
 out, use the steps below.
+
+**On Windows, the easiest way is the OTP Bridge app** (Windows 10 or 11, 64-bit). Download the file
+ending in `-windows.exe` from the
+[latest release](https://github.com/Hadi-Alsinan/otp-bridge/releases/latest) and open it. The app is
+not signed, so the first time Windows may say it protected your PC: click **More info**, then
+**Run anyway**. Click **Get started** and then **Install**. The app brings its own Node.js, so nothing
+else has to be installed, and it sets OTP Bridge up to start by itself when you log in. If Windows
+asks whether Node.js may use the network, allow it for private networks, so the phone can reach the
+computer. The app's last screen opens the dashboard; go on with step 2 there. The downloaded file
+can be deleted afterwards.
 
 Otherwise, get the project first. With Git:
 
@@ -363,6 +373,7 @@ push and pull request; the badge at the top of this page shows the latest result
 | Firefox | Not run. The extension is written to the cross-browser rules but has not been loaded in Firefox |
 | Windows and macOS | The launch scripts and start at login run on Windows and macOS build machines. The companion has been used on one Mac. It has not been used on a real Windows PC |
 | The Mac app | Its Node.js (24.24.0, signed again with fewer permissions) passes the unit tests and the browser tests on an Apple silicon Mac. Installing with it is run on Apple silicon and Intel build machines: over a copy set up from the download, and again over its own running copy. It has been installed once on a Mac in daily use, over a copy run by Node.js from nvm, from the command line rather than from the window. On that Mac its window was also clicked through, with mouse clicks sent to it by a test program, through a real install; each screen was drawn and looked at, and its sounds load. Nobody has yet heard the sounds, used the window by hand, or opened the app after downloading it |
+| The Windows app | Built on a Windows build machine (Windows Server 2025, without a graphics card) for every pull request, where its Node.js (24.24.0) passes the unit tests. There its window is clicked through a first install, by a script that presses its buttons the way a screen reader finds them, and a picture of each screen is kept. It then installs without its window over a copy set up from the download, and again over its own running copy, and a test code arrives. Its own tests also click through the window, on Windows and on a Mac. It has not been used on a real Windows PC or on Windows on Arm, nobody has heard its sounds, and nobody has opened it after downloading it, so SmartScreen's warning has not been seen |
 | Android | Not run on a phone. The steps follow published guides for the forwarding apps; the companion is tested with the requests these send (JSON, form fields, plain text) |
 | The iPhone shortcut | Built and signed on a Mac with Apple's tool; tests check what it contains and that the companion serves it. An earlier version, without the check on the phone, was added and used on one iPhone. The current version, with the check and the single automation, has not been tried on a phone |
 
@@ -403,14 +414,17 @@ line or two, and the email has to be unread and in the inbox.
 
 To update, replace the folder with the new version, run `node companion/cli.js stop`, start it
 again, and click the reload button for OTP Bridge on the browser's extensions page. If start at
-login is on, switch it off and on again so the background copy is replaced. With the Mac app, open
-the new version and click **Update**, then click the reload button on the extensions page.
+login is on, switch it off and on again so the background copy is replaced. With the Mac app or the
+Windows app, open the new version and click **Update**, then click the reload button on the
+extensions page.
 
 To remove it, switch off start at login, run `node companion/cli.js stop`, remove the extension
 from the browser, delete the automation and the shortcut on the phone, and delete the settings folder.
 With the Mac app, switch off start at login on the dashboard and delete the folder
 `~/Library/Application Support/otp-bridge` (in Finder: **Go**, **Go to Folder**); OTP Bridge then
-stops when you log out. The extension and the phone's automation are removed as above.
+stops when you log out. With the Windows app, switch off start at login on the dashboard, restart
+Windows, and delete the folder `%APPDATA%\otp-bridge` (paste it into File Explorer's address bar).
+The extension and the phone's automation are removed as above.
 
 ## For developers
 
@@ -420,7 +434,8 @@ companion/lib/            server, code parser, in-memory store, settings, start 
 companion/web/            dashboard, phone setup page, practice page
 extension/                the browser extension (Manifest V3, no build step)
 mac/                      the Mac app that installs it, in Swift
-scripts/                  builds the icons, the iPhone shortcut and the Mac app
+windows/                  the Windows app that installs it, in Rust
+scripts/                  builds the icons, the iPhone shortcut, the Mac app and the Windows app
 test/                     unit tests
 e2e/                      browser tests with Playwright
 ```
@@ -434,6 +449,7 @@ npx playwright install chromium
 npm run test:e2e
 npm run shortcut    # rebuild and sign the iPhone shortcut (needs a Mac signed in to iCloud)
 npm run mac-app     # build the Mac app (needs Xcode; signing is explained in the script)
+npm run windows-app # build the Windows app (needs Windows, Rust and Visual Studio's C++ tools)
 ```
 
 ## Contributing
