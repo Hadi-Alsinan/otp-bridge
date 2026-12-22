@@ -125,8 +125,9 @@ MIT licence; `mac/THIRD-PARTY-NOTICES.md` lists them. Build it on a Mac with Xco
 npm run mac-app
 ```
 
-Without an Apple Developer ID certificate the app is signed for your own Mac only, which is enough
-to try it. A release is signed and notarized by a maintainer; the note at the top of
+Without an Apple Developer ID certificate the app gets an ad-hoc signature, which is enough to try
+it on your own Mac; other Macs open it only after **Open Anyway** in Privacy & Security. Releases
+carry such a build until a maintainer can sign and notarize them; the note at the top of
 `scripts/make-mac-app.js` has the details.
 
 ## The Windows app

@@ -12,8 +12,8 @@
  *
  * Signing. With a "Developer ID Application" certificate in the keychain the
  * app is signed with it; set OTP_BRIDGE_SIGNING_IDENTITY to choose one when
- * there are several. Without one the app is signed for this Mac only: fine
- * for trying it, but other Macs refuse to open it.
+ * there are several. Without one the app gets an ad-hoc signature: other Macs
+ * open it only after "Open Anyway" in System Settings, Privacy & Security.
  *
  * Notarizing. Apple has to check a Developer ID app before other Macs open it
  * without a warning. Store an app-specific password for your Apple Account
@@ -182,7 +182,7 @@ async function main() {
   console.log(`  and ${zipPath} (${megabytes} MB)`);
   console.log(`  OTP Bridge ${version}, Node.js ${NODE_VERSION}, macOS ${MINIMUM_MACOS} or newer, Apple silicon and Intel`);
   if (identity === '-') {
-    console.log('  Signed for this Mac only: other Macs will refuse to open it. Not for a release.');
+    console.log('  Ad-hoc signature: other Macs open it only after "Open Anyway" in Privacy & Security.');
   } else if (!notarized) {
     console.log('  Signed, not notarized: other Macs will warn before opening it. Not for a release.');
   } else {
