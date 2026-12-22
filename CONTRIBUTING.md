@@ -42,7 +42,8 @@ npm run test:e2e                    # browser tests with the real extension
 
 Every push and pull request runs the unit tests on Windows, macOS and Linux with Node.js 18, 20
 and 22, and the browser tests on all three systems. It also builds the Mac app and installs with
-it on an Apple silicon and an Intel Mac. A pull request has to pass them.
+it on an Apple silicon and an Intel Mac, and builds the Windows app and installs with it on Windows,
+once by clicking through its window. A pull request has to pass them.
 
 ## Where things are
 
@@ -52,7 +53,8 @@ companion/lib/            server, code parser, in-memory store, settings, start 
 companion/web/            dashboard, phone setup page, practice page
 extension/                the browser extension (Manifest V3, no build step)
 mac/                      the Mac app that installs it, in Swift
-scripts/                  builds the icons, the iPhone shortcut and the Mac app
+windows/                  the Windows app that installs it, in Rust
+scripts/                  builds the icons, the iPhone shortcut, the Mac app and the Windows app
 test/                     unit tests
 e2e/                      browser tests with Playwright
 ```
@@ -126,6 +128,20 @@ npm run mac-app
 Without an Apple Developer ID certificate the app is signed for your own Mac only, which is enough
 to try it. A release is signed and notarized by a maintainer; the note at the top of
 `scripts/make-mac-app.js` has the details.
+
+## The Windows app
+
+`windows/` holds a small Rust app that installs OTP Bridge on Windows with the Node.js it brings
+along, all in one file. `windows/src/installer.rs` says what it does. Its window is drawn with
+[egui](https://github.com/emilk/egui) to look like the Mac app's, and plays the same sounds;
+`windows/THIRD-PARTY-NOTICES.md` lists what it borrows. Build it on Windows with
+[Rust](https://rustup.rs) and Visual Studio's C++ build tools:
+
+```sh
+npm run windows-app
+```
+
+`cargo test` in `windows/` runs its own tests, which also click through the window, on any system.
 
 ## Security problems
 
