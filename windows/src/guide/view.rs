@@ -619,7 +619,10 @@ impl Guide {
         actions: &mut Vec<Action>,
     ) {
         let middle = area.max.y - FOOTER / 2.0;
-        let enter = ui.ctx().input(|i| i.key_pressed(Key::Enter));
+        // Enter presses the main button, unless another button has the focus:
+        // then Enter presses that one, as everywhere on Windows.
+        let enter = ui.ctx().input(|i| i.key_pressed(Key::Enter))
+            && ui.ctx().memory(|m| m.focused().is_none());
         let working = matches!(shared.install, InstallState::Working(_));
 
         let link = match self.screen {
