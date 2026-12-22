@@ -73,12 +73,13 @@ It takes about five minutes.
 ### 1. Start the companion
 
 **On a Mac, the easiest way is the OTP Bridge app** (macOS 13.5 or newer). Download the file ending
-in `-mac.zip` from the [latest release](https://github.com/Hadi-Alsinan/otp-bridge/releases/latest),
-open **OTP Bridge**, click **Get started** and then **Install**. The app brings its own Node.js, so
-nothing else has to be installed, and it sets OTP Bridge up to start by itself when you log in. Its
-last screen opens the dashboard; go on with step 2 there. The dashboard shows where the extension's
-folder is, and how to reach it. The first release with the app is still being prepared; until it is
-out, use the steps below.
+in `-mac.zip` from the [latest release](https://github.com/Hadi-Alsinan/otp-bridge/releases/latest)
+and open **OTP Bridge**. The app is not signed with an Apple Developer ID yet, so the first time macOS
+says it cannot check it: close that message, open **System Settings**, then **Privacy & Security**,
+and click **Open Anyway** beside the message about OTP Bridge. Then click **Get started** and
+**Install**. The app brings its own Node.js, so nothing else has to be installed, and it sets OTP
+Bridge up to start by itself when you log in. Its last screen opens the dashboard; go on with step 2
+there. The dashboard shows where the extension's folder is, and how to reach it.
 
 **On Windows, the easiest way is the OTP Bridge app** (Windows 10 or 11, 64-bit). Download the file
 ending in `-windows.exe` from the
