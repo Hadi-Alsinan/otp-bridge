@@ -23,7 +23,8 @@
     "test:e2e": "node e2e/run.js",
     "icons": "node scripts/make-icons.js",
     "shortcut": "node scripts/make-shortcut.js",
-    "mac-app": "node scripts/make-mac-app.js"
+    "mac-app": "node scripts/make-mac-app.js",
+    "windows-app": "node scripts/make-windows-app.js"
   },
   "engines": {
     "node": ">=18"

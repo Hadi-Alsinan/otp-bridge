@@ -1,0 +1,214 @@
+//! Clicks through the window with a stand-in for the installer: the screens,
+//! their buttons and what each button sets off.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use egui::{Key, ViewportCommand, ViewportId};
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::Harness;
+use otp_bridge_windows::guide::{
+    set_up_fonts, Backend, Guide, InstallState, Options, Screen, SIZE,
+};
+use otp_bridge_windows::installer::{Status, Step};
+
+/// Says what is installed, and writes down what it is asked to do.
+struct StandIn {
+    status: Status,
+    fail_at: Option<Step>,
+    done: Mutex<Vec<String>>,
+}
+
+impl StandIn {
+    fn new(installed: Option<&str>, running: bool, fail_at: Option<Step>) -> Arc<StandIn> {
+        Arc::new(StandIn {
+            status: Status {
+                installed_version: installed.map(String::from),
+                running,
+            },
+            fail_at,
+            done: Mutex::new(Vec::new()),
+        })
+    }
+    fn done(&self) -> Vec<String> {
+        self.done.lock().unwrap().clone()
+    }
+}
+
+impl Backend for StandIn {
+    fn bundled_version(&self) -> String {
+        "1.1.0".into()
+    }
+    fn status(&self) -> Result<Status, String> {
+        Ok(self.status.clone())
+    }
+    fn install(&self, step: &mut dyn FnMut(Step)) -> Result<(), String> {
+        for s in Step::ALL {
+            step(s);
+            self.done.lock().unwrap().push(format!("{s:?}"));
+            std::thread::sleep(Duration::from_millis(20));
+            if self.fail_at == Some(s) {
+                return Err(
+                    "Start at login could not be switched on: EPERM: operation not permitted"
+                        .into(),
+                );
+            }
+        }
+        Ok(())
+    }
+    fn open_dashboard(&self) -> Result<(), String> {
+        self.done.lock().unwrap().push("open the dashboard".into());
+        Ok(())
+    }
+}
+
+type Window = Harness<'static, Option<Guide>>;
+
+fn window(stand_in: Arc<StandIn>) -> Window {
+    Harness::builder().with_size(SIZE).build_ui_state(
+        move |ui, guide: &mut Option<Guide>| match guide {
+            Some(guide) => guide.ui(ui),
+            // The fonts are there from the next frame on. Without Windows' own
+            // fonts there is no ↩, so it is drawn as a box.
+            None => {
+                set_up_fonts(ui.ctx(), &|_| None);
+                ui.ctx()
+                    .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                *guide = Some(Guide::new(ui.ctx(), stand_in.clone(), Options::default()));
+                ui.ctx().request_repaint();
+            }
+        },
+        None,
+    )
+}
+
+fn guide(window: &Window) -> &Guide {
+    window
+        .state()
+        .as_ref()
+        .expect("the first frame makes the guide")
+}
+
+/// Draws frames until `ready` is true, for at most five seconds.
+fn wait_for(window: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    window.step();
+    while !ready(window) {
+        assert!(Instant::now() < deadline, "gave up waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+        window.step();
+    }
+}
+
+fn enabled(window: &Window, label: &str) -> bool {
+    window
+        .query_by_label(label)
+        .is_some_and(|node| !node.accesskit_node().is_disabled())
+}
+
+fn click(window: &mut Window, label: &str) {
+    window.get_by_label(label).click();
+    window.step();
+    window.step();
+}
+
+fn closing(window: &Window) -> bool {
+    window
+        .output()
+        .viewport_output
+        .get(&ViewportId::ROOT)
+        .is_some_and(|out| out.commands.contains(&ViewportCommand::Close))
+}
+
+#[test]
+fn a_first_install_from_start_to_finish() {
+    let stand_in = StandIn::new(None, false, None);
+    let mut window = window(stand_in.clone());
+    wait_for(&mut window, "Get started", |w| enabled(w, "Get started"));
+    assert!(window
+        .query_by_label("Codes from your phone,\nready to fill in.")
+        .is_some());
+    assert!(window.query_by_label("Install again").is_none());
+
+    click(&mut window, "Get started");
+    assert_eq!(guide(&window).screen(), Screen::Install);
+    assert!(window.query_by_label("Install OTP Bridge.").is_some());
+    assert!(window
+        .query_by_label("Copy OTP Bridge to this PC")
+        .is_some());
+    assert!(window.query_by_label("Back").is_some());
+
+    click(&mut window, "Install");
+    wait_for(&mut window, "the install to finish", |w| {
+        guide(w).snapshot().install == InstallState::Done
+    });
+    assert_eq!(stand_in.done(), ["Stop", "Copy", "Register", "Start"]);
+    wait_for(&mut window, "Continue", |w| enabled(w, "Continue"));
+    assert!(
+        window.query_by_label("Back").is_none(),
+        "there is no going back after installing"
+    );
+
+    click(&mut window, "Continue");
+    assert_eq!(guide(&window).screen(), Screen::Done);
+    assert!(window.query_by_label("You're all set.").is_some());
+
+    click(&mut window, "Open the dashboard");
+    wait_for(&mut window, "the window to close", closing);
+    assert_eq!(
+        stand_in.done().last().map(String::as_str),
+        Some("open the dashboard")
+    );
+}
+
+#[test]
+fn already_installed_offers_the_dashboard_or_installing_again() {
+    let mut window = window(StandIn::new(Some("1.1.0"), true, None));
+    wait_for(&mut window, "Open the dashboard", |w| {
+        enabled(w, "Open the dashboard")
+    });
+    assert!(window
+        .query_by_label("Already installed,\nand running.")
+        .is_some());
+    assert!(window.query_by_label("Get started").is_none());
+
+    click(&mut window, "Install again");
+    assert_eq!(guide(&window).screen(), Screen::Install);
+    assert!(window.query_by_label("Install it again.").is_some());
+}
+
+#[test]
+fn an_older_version_is_offered_an_update() {
+    let mut window = window(StandIn::new(Some("1.0.0"), true, None));
+    wait_for(&mut window, "Get started", |w| enabled(w, "Get started"));
+    assert!(window.query_by_label("This PC has version 1.0.0. Updating keeps your settings, your phone's setup and your browser's link.").is_some());
+    // Enter presses the main button.
+    window.key_press(Key::Enter);
+    window.step();
+    assert_eq!(guide(&window).screen(), Screen::Install);
+    assert!(enabled(&window, "Update"));
+}
+
+#[test]
+fn a_step_that_fails_says_why_and_can_be_tried_again() {
+    let stand_in = StandIn::new(None, false, Some(Step::Register));
+    let mut window = window(stand_in.clone());
+    wait_for(&mut window, "Get started", |w| enabled(w, "Get started"));
+    click(&mut window, "Get started");
+    click(&mut window, "Install");
+    wait_for(&mut window, "Try again", |w| enabled(w, "Try again"));
+    assert!(matches!(
+        guide(&window).snapshot().install,
+        InstallState::Failed(Step::Register, _)
+    ));
+    assert!(window
+        .query_by_label("Start at login could not be switched on: EPERM: operation not permitted")
+        .is_some());
+    assert!(window.query_by_label("Back").is_some());
+
+    click(&mut window, "Try again");
+    wait_for(&mut window, "the second try to fail as well", |w| {
+        matches!(guide(w).snapshot().install, InstallState::Failed(..))
+    });
+    assert_eq!(stand_in.done().len(), 6);
+}
