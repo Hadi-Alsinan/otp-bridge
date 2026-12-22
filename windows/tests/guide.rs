@@ -212,3 +212,31 @@ fn a_step_that_fails_says_why_and_can_be_tried_again() {
     });
     assert_eq!(stand_in.done().len(), 6);
 }
+
+#[test]
+fn enter_on_a_focused_link_does_not_also_press_the_main_button() {
+    let stand_in = StandIn::new(None, false, None);
+    let mut window = window(stand_in.clone());
+    wait_for(&mut window, "Get started", |w| enabled(w, "Get started"));
+    click(&mut window, "Get started");
+    assert_eq!(guide(&window).screen(), Screen::Install);
+
+    window.get_by_label("Back").focus();
+    window.step();
+    window.key_press(Key::Enter);
+    window.step();
+    window.step();
+    assert_eq!(
+        guide(&window).screen(),
+        Screen::Welcome,
+        "Enter pressed the focused Back"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    window.step();
+    assert_eq!(
+        guide(&window).snapshot().install,
+        InstallState::Idle,
+        "and nothing else"
+    );
+    assert!(stand_in.done().is_empty());
+}
