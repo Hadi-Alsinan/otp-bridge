@@ -269,6 +269,11 @@ test('conversations that move up into the list when others leave it are not take
 
 const PAIRING = { baseUrl: 'http://127.0.0.1:4812', token: 'k'.repeat(32) };
 
+// Pages still waiting for the companion's answer. Each test answers the pages it
+// starts: one left waiting keeps the extension watching, and this file running,
+// long after the last test (it once held up a CI job for six hours).
+const waitingPages = new Set();
+
 /**
  * Loads the extension's background script the way the browser does, with
  * stand-ins for the browser, Gmail and the companion.
@@ -326,7 +331,10 @@ function loadBackground({ mailOn = true, allowed = true, mailboxes = {}, compani
     }
     if (address.pathname === '/api/codes') {
       // A page waiting for a code: the companion answers when the test lets it.
+      const page = {};
+      waitingPages.add(page);
       await new Promise((resolve) => { world.releaseCodes = resolve; });
+      waitingPages.delete(page);
       return json({ ok: true, rev: 1, now: world.clock, codes: [] });
     }
     throw new Error(`unexpected request to ${url}`);
@@ -880,15 +888,16 @@ test('while a code is expected Gmail\'s inbox page is open in the background, an
   // Not even after the browser restarted the background script.
   const again = loadBackground({ tabs: true, session: world.session, mailboxes: world.mailboxes });
   again.inboxTabs.push({ ...world.inboxTabs[0] });
-  await again.pageWaits();
+  const stopAgain = await again.pageWaits();
   assert.equal(again.inboxTabs.length, 1, 'the tab that is open already is used');
   await again.send({ type: 'mail-rows', rows: [row] }, { tabId });
   assert.deepEqual(again.posted, []);
+  await stopAgain();
 });
 
 test('only the inbox tab that the extension opened is listened to, and only while the switch is on', async () => {
   const world = loadBackground({ tabs: true, mailboxes: { 0: feed('me@example.com', [], 3) } });
-  await world.pageWaits();
+  const stop = await world.pageWaits();
   const tabId = world.inboxTabs[0].id;
   const rows = [inboxRow(world.clock, CODE_ROW)];
   assert.deepEqual(await world.send({ type: 'mail-tab' }), { ok: true, watch: false }, 'the user\'s own Gmail tab, or any other page');
@@ -898,6 +907,7 @@ test('only the inbox tab that the extension opened is listened to, and only whil
   assert.equal(world.inboxTabs[0].open, false, 'switched off: the tab is closed');
   assert.deepEqual(await world.send({ type: 'mail-rows', rows }, { tabId }), { ok: false });
   assert.deepEqual(world.posted, []);
+  await stop();
 });
 
 test('the inbox page is closed once no page needs it, and one the user closed stays closed', async () => {
@@ -945,4 +955,8 @@ test('the inbox that is opened is the one of the account that codes come to, and
   const off = loadBackground({ tabs: true, mailOn: false });
   await (await off.pageWaits())();
   assert.deepEqual(off.inboxTabs, []);
+});
+
+test('no test leaves a page waiting', () => {
+  assert.equal(waitingPages.size, 0, 'a test started a page waiting and did not answer it');
 });
