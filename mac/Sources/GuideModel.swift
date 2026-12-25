@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The window's screens, in order.
 enum GuideStep: Int, CaseIterable, Comparable {
-    case welcome, install, done
+    case welcome, install, browser, done
 
     var next: GuideStep? { GuideStep(rawValue: rawValue + 1) }
     var previous: GuideStep? { GuideStep(rawValue: rawValue - 1) }
@@ -39,6 +39,8 @@ final class GuideModel: ObservableObject {
     @Published var install: InstallState
     @Published var soundOn = GuideSound.enabled     // the speaker button
     @Published var problem: String?                 // the dashboard could not be opened
+    @Published private(set) var browsers: [Browser] = []   // the ones the extension can go to
+    @Published var browser: Browser?                // the one chosen for it
 
     let installer: Installer
     /// Closes the window, once the dashboard is open (set by AppDelegate).
@@ -61,9 +63,25 @@ final class GuideModel: ObservableObject {
     func check() {
         let installer = self.installer
         DispatchQueue.global().async {
+            let browsers = Browsers.onThisMac()
             let situation = Situation.from(installer.status(), bundled: installer.bundledVersion)
-            DispatchQueue.main.async { self.situation = situation }
+            DispatchQueue.main.async {
+                self.offer(browsers)
+                self.situation = situation
+            }
         }
+    }
+
+    /// The first one, which is the default browser if it can have the extension, is chosen to begin with.
+    func offer(_ browsers: [Browser]) {
+        self.browsers = browsers
+        browser = browsers.first
+    }
+
+    func choose(_ browser: Browser) {
+        guard browser != self.browser else { return }
+        GuideSound.tick.play()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { self.browser = browser }
     }
 
     func toggleSound() {
@@ -122,13 +140,15 @@ final class GuideModel: ObservableObject {
         }
     }
 
-    /// Opens the dashboard in the browser, then closes the window.
+    /// Opens the dashboard in the browser, then closes the window. After an install that is the
+    /// browser that was chosen: the extension is added from there.
     func openDashboard() {
         problem = nil
         let installer = self.installer
+        let browser = step == .done ? self.browser : nil
         DispatchQueue.global().async {
             do {
-                try installer.openDashboard()
+                try installer.openDashboard(in: browser)
                 DispatchQueue.main.async { self.onFinish() }
             } catch {
                 DispatchQueue.main.async { self.problem = error.localizedDescription }

@@ -85,8 +85,10 @@ struct Installer {
         try waitUntilRunning()
     }
 
-    func openDashboard() throws {
-        try check(run(bundledNode, [bundledCLI, "open"]), "The dashboard could not be opened")
+    /// Opens the dashboard in `browser`, or in the default one.
+    func openDashboard(in browser: Browser? = nil) throws {
+        let chosen = browser.map { ["--browser", $0.app.path] } ?? []
+        try check(run(bundledNode, [bundledCLI, "open"] + chosen), "The dashboard could not be opened")
     }
 
     // MARK: - Steps

@@ -1,5 +1,5 @@
 # Opens the Windows app and clicks through a first install, as a person would:
-# Get started, Install, Continue, Open the dashboard. It finds and presses the
+# Get started, Install, Continue, a browser, Continue, Open the dashboard. It finds and presses the
 # buttons through Windows' UI Automation, the way screen readers see the
 # window, and takes a picture of the screen at each step. The "Windows app"
 # job in .github/workflows/ci.yml runs it.
@@ -79,9 +79,22 @@ Wait-For 'the install to finish' { Find 'Continue' } -Seconds 90 | Out-Null
 Start-Sleep -Seconds 1
 Take-Picture '3-installed'
 Press 'Continue'
-Wait-For 'the last screen' { Find "You're all set." } | Out-Null
+Wait-For 'the choice of browser' { Find 'Choose your browser.' } | Out-Null
 Start-Sleep -Seconds 1
-Take-Picture '4-done'
+# Edge is on every PC. It may be the default one, which its name then says.
+$edge = Wait-For 'Microsoft Edge in the list' {
+  $window.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+    Where-Object { $_.Current.Name -like 'Microsoft Edge*' } | Select-Object -First 1
+}
+# Windows sees the browsers as radio buttons, and those are selected, not pressed.
+$edge.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+Start-Sleep -Seconds 1
+Take-Picture '4-browser'
+Press 'Continue'
+Wait-For 'the last screen' { Find "You're all set." } | Out-Null
+Wait-For 'the chosen browser on it' { Find 'The dashboard walks you through each one. It opens in Microsoft Edge.' } | Out-Null
+Start-Sleep -Seconds 1
+Take-Picture '5-done'
 Press 'Open the dashboard'
 Wait-For 'the window to close' { $process.Refresh(); $process.HasExited } | Out-Null
 Write-Output "The window closed (code $($process.ExitCode))."

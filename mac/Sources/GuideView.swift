@@ -49,7 +49,7 @@ private struct WelcomeWords {
         case nil, .fresh?:
             eyebrow = "WELCOME TO OTP BRIDGE"
             headline = "Codes from your phone,\nready to fill in."
-            body = "The codes that reach your phone or Gmail appear in your browser, and one click fills them in. Setting it up takes two minutes."
+            body = "Codes that arrive by text, WhatsApp or Gmail appear in your browser, and one click fills them in. Setting it up takes two minutes."
         case .update(let from)?:
             eyebrow = "OTP BRIDGE \(bundled)"
             headline = "A newer OTP Bridge\nis ready."
@@ -57,7 +57,7 @@ private struct WelcomeWords {
         case .installed(let version)?:
             eyebrow = "OTP BRIDGE \(version)"
             headline = "Already installed,\nand running."
-            body = "It starts by itself when you log in. The dashboard has the rest: the extension, your phone and Gmail."
+            body = "It starts by itself when you log in. The dashboard has the rest: the extension, texts, WhatsApp and Gmail."
         case .stopped(let version)?:
             eyebrow = "OTP BRIDGE \(version)"
             headline = "Installed, but\nnot running."
@@ -427,6 +427,7 @@ private struct GuideFlowView: View {
         switch model.step {
         case .welcome: WelcomeScreen(model: model)
         case .install: InstallScreen(model: model)
+        case .browser: BrowserScreen(model: model)
         case .done: DoneScreen(model: model)
         }
     }
@@ -452,8 +453,10 @@ private struct GuideFooter: View {
             if case .installed? = model.situation { LinkButton("Install again") { model.go(.install) } }
         case .install:
             if !model.isWorking && model.install != .done { LinkButton("Back") { model.back() } }
-        case .done:
+        case .browser:
             EmptyView()
+        case .done:
+            if !model.browsers.isEmpty { LinkButton("Back") { model.back() } }
         }
     }
 
@@ -490,6 +493,10 @@ private struct GuideFooter: View {
                     .buttonStyle(PrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction)
             }
+        case .browser:
+            Button("Continue") { model.next() }
+                .buttonStyle(PrimaryButtonStyle())
+                .keyboardShortcut(.defaultAction)
         case .done:
             Button("Open the dashboard") { model.openDashboard() }
                 .buttonStyle(PrimaryButtonStyle())
@@ -606,7 +613,67 @@ private struct InstallScreen: View {
     }
 }
 
-// MARK: 3 · Done
+// MARK: 3 · Browser
+
+private struct BrowserScreen: View {
+    @ObservedObject var model: GuideModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Heading(title: "Choose your browser.",
+                    subtitle: model.browsers.isEmpty
+                        ? "No browser that can have the extension was found on this Mac. Install Chrome, Edge or Brave, then open the dashboard in it."
+                        : "The extension goes there. The dashboard opens in it next, and shows how to add it.")
+            ScrollView(showsIndicators: model.browsers.count > 8) {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    ForEach(model.browsers) { BrowserTile(browser: $0, chosen: $0 == model.browser, choose: model.choose) }
+                }
+            }
+            .padding(.top, 24)
+        }
+        .padding(.horizontal, 64)
+        .padding(.top, 58)
+    }
+}
+
+private struct BrowserTile: View {
+    let browser: Browser
+    let chosen: Bool
+    let choose: (Browser) -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button { choose(browser) } label: {
+            HStack(spacing: 12) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: browser.app.path))
+                    .resizable()
+                    .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(browser.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    if let note = browser.note {
+                        Text(note).font(.system(size: 13)).foregroundStyle(GuideStyle.secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 17))
+                    .foregroundStyle(chosen ? GuideStyle.accent : GuideStyle.keyLine)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 56)
+            .background(RoundedRectangle(cornerRadius: 10).fill(chosen || hover ? GuideStyle.card : GuideStyle.row))
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(chosen ? GuideStyle.accent : GuideStyle.cardLine, lineWidth: chosen ? 1.5 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .accessibilityLabel([browser.name, browser.note].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+// MARK: 4 · Done
 
 private struct DoneScreen: View {
     @ObservedObject var model: GuideModel
@@ -615,12 +682,13 @@ private struct DoneScreen: View {
         VStack(alignment: .leading, spacing: 0) {
             Heading(title: "You're all set.", subtitle: "OTP Bridge is running, and starts by itself when you log in.")
             VStack(spacing: 10) {
-                row("puzzlepiece.extension", "Add the extension", "To Chrome, Edge or Brave. The dashboard shows the folder to pick.")
-                row("iphone", "Connect your phone", "Scan the code on the dashboard with the phone's camera.")
+                row("puzzlepiece.extension", "Add the extension",
+                    "To \(model.browser?.name ?? "Chrome, Edge or Brave"). The dashboard shows the folder to pick.")
+                row("iphone", "Connect your phone", "Scan the code on the dashboard. For texts, and WhatsApp on an iPhone.")
                 row("envelope", "Codes from Gmail", "One switch in the extension. No phone needed.")
             }
             .padding(.top, 24)
-            Text(model.problem ?? "The dashboard walks you through each one.")
+            Text(model.problem ?? "The dashboard walks you through each one." + (model.browser.map { " It opens in \($0.name)." } ?? ""))
                 .font(.system(size: 14))
                 .foregroundStyle(model.problem == nil ? GuideStyle.secondary : GuideStyle.orange)
                 .fixedSize(horizontal: false, vertical: true)

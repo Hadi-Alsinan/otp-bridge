@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const { parseArgs } = require('../companion/lib/main');
 const { createAutostart } = require('../companion/lib/autostart');
 const { defaultConfigDir } = require('../companion/lib/config');
 const { pack } = require('../scripts/make-windows-app');
@@ -35,6 +36,11 @@ test('the app uses the same settings folder and login item as the companion', ()
   assert.ok(installer.includes(`"${path.win32.basename(paths.visibleLauncher)}"`), 'installer.rs should know the visible launcher too');
   assert.equal(path.win32.relative(settings, paths.installDir), 'app');
   assert.ok(installer.includes('self.settings.join("app")'), 'installer.rs should read the installed version from the folder start at login copies into');
+});
+
+test('the app opens the dashboard in the chosen browser with an option the companion has', () => {
+  const [, option] = /args\.extend\(\["(--[a-z]+)"\.as_ref\(\)/.exec(installer);
+  assert.equal(parseArgs(['open', option, 'C:\\chrome.exe']).browser, 'C:\\chrome.exe');
 });
 
 test('the app has the version in package.json', () => {

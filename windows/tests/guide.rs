@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use egui::{Key, ViewportCommand, ViewportId};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
+use otp_bridge_windows::browsers::{Browser, DEFAULT};
 use otp_bridge_windows::guide::{
     set_up_fonts, Backend, Guide, InstallState, Options, Screen, SIZE,
 };
@@ -16,12 +17,31 @@ use otp_bridge_windows::installer::{Status, Step};
 struct StandIn {
     status: Status,
     fail_at: Option<Step>,
+    browsers: Vec<Browser>,
     done: Mutex<Vec<String>>,
 }
 
 impl StandIn {
     fn new(installed: Option<&str>, running: bool, fail_at: Option<Step>) -> Arc<StandIn> {
+        let browser = |name: &str, note| Browser {
+            name: name.into(),
+            program: format!("{name}.exe").into(),
+            note,
+        };
+        let browsers = vec![
+            browser("Microsoft Edge", Some(DEFAULT)),
+            browser("Brave", None),
+        ];
+        Self::with_browsers(installed, running, fail_at, browsers)
+    }
+    fn with_browsers(
+        installed: Option<&str>,
+        running: bool,
+        fail_at: Option<Step>,
+        browsers: Vec<Browser>,
+    ) -> Arc<StandIn> {
         Arc::new(StandIn {
+            browsers,
             status: Status {
                 installed_version: installed.map(String::from),
                 running,
@@ -56,8 +76,13 @@ impl Backend for StandIn {
         }
         Ok(())
     }
-    fn open_dashboard(&self) -> Result<(), String> {
-        self.done.lock().unwrap().push("open the dashboard".into());
+    fn browsers(&self) -> Vec<Browser> {
+        self.browsers.clone()
+    }
+    fn open_dashboard(&self, browser: Option<&Browser>) -> Result<(), String> {
+        let place = browser.map_or("the default browser", |b| b.name.as_str());
+        let what = format!("open the dashboard in {place}");
+        self.done.lock().unwrap().push(what);
         Ok(())
     }
 }
@@ -150,14 +175,79 @@ fn a_first_install_from_start_to_finish() {
     );
 
     click(&mut window, "Continue");
+    assert_eq!(guide(&window).screen(), Screen::Browser);
+    assert!(window.query_by_label("Choose your browser.").is_some());
+    let edge = "Microsoft Edge, Your default browser";
+    assert!(
+        window.query_by_label(edge).is_some(),
+        "the default is offered"
+    );
+    assert_eq!(guide(&window).snapshot().chosen, 0, "and chosen already");
+    click(&mut window, "Brave");
+    assert_eq!(guide(&window).snapshot().chosen, 1);
+
+    click(&mut window, "Continue");
     assert_eq!(guide(&window).screen(), Screen::Done);
     assert!(window.query_by_label("You're all set.").is_some());
+    assert!(window
+        .query_by_label("The dashboard walks you through each one. It opens in Brave.")
+        .is_some());
 
     click(&mut window, "Open the dashboard");
     wait_for(&mut window, "the window to close", closing);
     assert_eq!(
         stand_in.done().last().map(String::as_str),
-        Some("open the dashboard")
+        Some("open the dashboard in Brave")
+    );
+}
+
+/// Installs, and stops at the choice of browser.
+fn install(window: &mut Window) {
+    wait_for(window, "Get started", |w| enabled(w, "Get started"));
+    click(window, "Get started");
+    click(window, "Install");
+    wait_for(window, "Continue", |w| enabled(w, "Continue"));
+    click(window, "Continue");
+    assert_eq!(guide(window).screen(), Screen::Browser);
+}
+
+#[test]
+fn a_choice_can_be_changed_before_the_dashboard_opens() {
+    let stand_in = StandIn::new(None, false, None);
+    let mut window = window(stand_in.clone());
+    install(&mut window);
+    click(&mut window, "Brave");
+    // Enter still presses the main button after a click on a browser.
+    window.key_press(Key::Enter);
+    window.step();
+    assert_eq!(guide(&window).screen(), Screen::Done);
+
+    std::thread::sleep(Duration::from_millis(1300)); // the last screen has slid out
+    window.step();
+    click(&mut window, "Back");
+    assert_eq!(guide(&window).screen(), Screen::Browser);
+    click(&mut window, "Microsoft Edge, Your default browser");
+    click(&mut window, "Continue");
+    click(&mut window, "Open the dashboard");
+    wait_for(&mut window, "the window to close", closing);
+    assert_eq!(
+        stand_in.done().last().map(String::as_str),
+        Some("open the dashboard in Microsoft Edge")
+    );
+}
+
+#[test]
+fn without_a_browser_for_the_extension_the_default_one_opens() {
+    let stand_in = StandIn::with_browsers(None, false, None, Vec::new());
+    let mut window = window(stand_in.clone());
+    install(&mut window);
+    assert!(window.query_by_label("No browser that can have the extension was found on this PC. Install Chrome, Edge or Brave, then open the dashboard in it.").is_some());
+    click(&mut window, "Continue");
+    click(&mut window, "Open the dashboard");
+    wait_for(&mut window, "the window to close", closing);
+    assert_eq!(
+        stand_in.done().last().map(String::as_str),
+        Some("open the dashboard in the default browser")
     );
 }
 
