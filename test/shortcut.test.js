@@ -70,6 +70,18 @@ test('the shortcut looks at the message first and only sends one that could hold
   assert.equal(closing.p.GroupingIdentifier, opening.p.GroupingIdentifier);
 });
 
+test('the shortcut brings an automation for WhatsApp, and nothing that says it is on', () => {
+  assert.equal(definition.WFWorkflowTriggers.length, 1);
+  const [trigger] = definition.WFWorkflowTriggers;
+  assert.equal(trigger.WFTriggerIdentifier, 'WFNotificationTrigger');
+  const { SelectedApps: apps, ...filters } = trigger.WFTriggerSerializedParameters;
+  assert.deepEqual(apps.map((app) => app.BundleIdentifier), ['net.whatsapp.WhatsApp']);
+  // No filter on the words: codes come in every language. No switch either: iOS leaves that to the phone's owner.
+  assert.deepEqual(filters, {});
+  const ids = actions.map((a) => a.WFWorkflowActionParameters.UUID).filter(Boolean);
+  assert.ok(!ids.includes(trigger.WFTriggerUUID), 'its ID is its own');
+});
+
 test('the shortcut is written as a well-formed property list', (t) => {
   const xml = buildShortcut();
   assert.match(xml, /^<\?xml version="1\.0" encoding="UTF-8"\?>\n<!DOCTYPE plist /);

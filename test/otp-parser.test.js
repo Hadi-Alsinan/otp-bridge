@@ -6,6 +6,15 @@ const { extractOtp, normalizeText } = require('../companion/lib/otp-parser');
 
 /** [message, expected code or null] */
 const CASES = [
+  // --- WhatsApp notifications: the sender, then the message, codes in bold ---
+  ['AjelPay\n*482913* is your verification code. For your security, do not share this code.', '482913'],
+  ['+966 55 123 4567\n482913 is your verification code.', '482913'],
+  ['AjelPay\nرمز التحقق الخاص بك هو *482913*. للحفاظ على أمانك، لا تشارك هذا الرمز.', '482913'],
+  ['AjelPay\nYour verification code is *X7K9P2*.', 'X7K9P2'],
+  ['+966 55 123 4567\nHello, are you coming at 5?', null],
+  ['Bank\nPurchase of SAR 150.00 on card *1234*. Never share your verification code.', null],
+  ['Bank\n*482913* is your verification code for card *1234*.', '482913'],
+
   // --- Big services, English ------------------------------------------------
   ['G-482913 is your Google verification code.', '482913'],
   ['G-482913 is your Google verification code. Don\'t share it with anyone.', '482913'],
