@@ -233,6 +233,23 @@ function startFixtureServer() {
     await page.close();
   });
 
+  test('dashboard: the steps shown first are for the browser it is open in', async () => {
+    const stepsFor = async (userAgent) => {
+      const page = await context.newPage();
+      if (userAgent) await page.addInitScript((value) => Object.defineProperty(navigator, 'userAgent', { get: () => value }), userAgent);
+      await page.goto(`${base}/?k=${config.localToken}`);
+      const shown = await page.locator('#step-browser [data-panel]:not([hidden])').evaluateAll((panels) => panels.map((panel) => panel.dataset.panel));
+      const chosen = await page.locator('#step-browser [data-tab][aria-selected="true"]').evaluateAll((tabs) => tabs.map((tab) => tab.dataset.tab));
+      await page.waitForFunction((folder) => document.querySelector('#extension-path').textContent === folder, EXTENSION);
+      const pick = await page.locator('#step-browser [data-panel]:not([hidden]) .copy-row code').textContent();
+      await page.close();
+      return { shown, chosen, pick };
+    };
+    assert.deepEqual(await stepsFor(), { shown: ['chromium'], chosen: ['chromium'], pick: EXTENSION });
+    assert.deepEqual(await stepsFor('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'),
+      { shown: ['firefox'], chosen: ['firefox'], pick: path.join(EXTENSION, 'manifest.json') });
+  });
+
   test('single field: the code appears under it and one click fills it', async () => {
     const page = await open('/single.html');
     await expectNoChip(page, 1500);

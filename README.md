@@ -3,8 +3,8 @@
 [![Tests](https://github.com/Hadi-Alsinan/otp-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/Hadi-Alsinan/otp-bridge/actions/workflows/ci.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
-A verification code is texted to your phone. A moment later it is waiting under the code box on your
-computer, and one click fills it in. It works in Chrome, Edge, Brave and Firefox, on Windows and on
+A verification code is texted to your phone, or sent to you on WhatsApp. A moment later it is waiting
+under the code box on your computer, and one click fills it in. It works in Chrome, Edge, Brave and Firefox, on Windows and on
 a Mac, with an iPhone or an Android phone.
 
 <picture>
@@ -27,16 +27,16 @@ two never need to be the same brand.
 | **iPhone** | yes | yes | yes |
 | **Android phone** | yes | yes | yes |
 
-- An **iPhone** passes the messages on with an automation in its built-in Shortcuts app. Nothing has to be installed on the phone.
-- An **Android phone** passes them on with an SMS forwarding app.
-- On the computer, the browser can be **Chrome, Edge or Brave**. Firefox works with a limitation described below.
+- An **iPhone** passes the messages on with an automation in its built-in Shortcuts app. Nothing has to be installed on the phone. On iOS 27 or newer it passes on codes from WhatsApp as well.
+- An **Android phone** passes texts on with an SMS forwarding app.
+- On the computer, the browser can be **Chrome, Edge, Brave or another Chromium browser**, such as Arc. Firefox works with a limitation described below.
 
 ## How it works
 
 ```
  phone                         your computer
 ┌──────────────────┐  Wi-Fi  ┌──────────────────────┐        ┌──────────────────────┐
-│ a text arrives   │ ──────► │ OTP Bridge companion │ ─────► │ browser extension    │
+│ a code arrives   │ ──────► │ OTP Bridge companion │ ─────► │ browser extension    │
 │ the phone passes │         │ finds the code and   │        │ shows the code under │
 │ it on            │         │ keeps it 10 minutes  │        │ the box, fills it in │
 └──────────────────┘         └──────────────────────┘        └──────────────────────┘
@@ -44,8 +44,9 @@ two never need to be the same brand.
 
 There are three parts:
 
-1. **The phone** passes matching text messages on. An iPhone does this with an automation in the
-   built-in Shortcuts app. An Android phone uses an SMS forwarding app.
+1. **The phone** passes matching text messages on, and an iPhone also WhatsApp's notifications. An
+   iPhone does this with automations in the built-in Shortcuts app. An Android phone uses an SMS
+   forwarding app.
 2. **The companion** (`companion/`) is a small program on your computer. It receives the message,
    picks out the code, and keeps it in memory for ten minutes. It also serves the setup page.
 3. **The browser extension** (`extension/`) notices code boxes on websites, asks the companion
@@ -79,7 +80,8 @@ says it cannot check it: close that message, open **System Settings**, then **Pr
 and click **Open Anyway** beside the message about OTP Bridge. Then click **Get started** and
 **Install**. The app brings its own Node.js, so nothing else has to be installed, and it sets OTP
 Bridge up to start by itself when you log in. Its last screen opens the dashboard; go on with step 2
-there. The dashboard shows where the extension's folder is, and how to reach it.
+there. Before that it lists the browsers on your Mac: choose the one to add the extension to, and the
+dashboard opens in it. The dashboard shows where the extension's folder is, and how to reach it.
 
 **On Windows, the easiest way is the OTP Bridge app** (Windows 10 or 11, 64-bit). Download the file
 ending in `-windows.exe` from the
@@ -88,8 +90,9 @@ not signed, so the first time Windows may say it protected your PC: click **More
 **Run anyway**. Click **Get started** and then **Install**. The app brings its own Node.js, so nothing
 else has to be installed, and it sets OTP Bridge up to start by itself when you log in. If Windows
 asks whether Node.js may use the network, allow it for private networks, so the phone can reach the
-computer. The app's last screen opens the dashboard; go on with step 2 there. The downloaded file
-can be deleted afterwards.
+computer. Then choose the browser to add the extension to, from the ones on your PC. The app's last
+screen opens the dashboard in it; go on with step 2 there. The downloaded file can be deleted
+afterwards.
 
 Otherwise, get the project first. With Git:
 
@@ -126,7 +129,7 @@ downloaded, use the Terminal command above instead.
 
 The dashboard shows these steps with the exact folder to pick.
 
-- **Chrome, Edge, Brave:** open `chrome://extensions` (in Edge `edge://extensions`), switch on
+- **Chrome, Edge, Brave and others:** open `chrome://extensions` (in Edge `edge://extensions`), switch on
   **Developer mode**, click **Load unpacked** and choose the `extension` folder.
 - **Firefox:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on** and
   choose `extension/manifest.json`. Firefox removes temporary add-ons when it closes, so this has
@@ -167,6 +170,18 @@ number never leaves the phone, and the computer keeps a text only if it finds a 
 A text with no space in it is not picked up. If your codes arrive like that, as some do in Chinese
 or Japanese, add one more automation and type a word those texts use, such as `验证码`, in place of
 the space.
+
+*Codes from WhatsApp* need iOS 27 or newer. The shortcut brings an automation for them, "When I
+receive a notification from WhatsApp". iOS adds it switched off, so switch it on once:
+
+1. Open **OTP Bridge** in the Shortcuts app to edit it, and tap **Automation**. Switch the automation
+   on, and **Confirm Before Run** off.
+2. Tap the info button, then **Privacy**, and switch on **Allow Running When Locked**.
+3. In WhatsApp, under **Settings**, **Notifications**, check that **Show Preview** is on.
+
+The shortcut looks at a notification on the phone as it does at a text, and passes it on only if it
+has a number in it. If you added the shortcut before it could do this, add the automation to it
+yourself, under **Automation** in the shortcut.
 
 If the shortcut cannot be added, the phone page also lists the steps for building the automation
 by hand. Built by hand it does not look at the text first, so it uses a word such as `code` in
@@ -284,7 +299,7 @@ Run them as `node companion/cli.js <command>` from the `otp-bridge` folder.
 | Command | What it does |
 | --- | --- |
 | `start` | Runs the companion. This is the default. `--no-open` skips opening the dashboard. |
-| `open` | Opens the dashboard in your browser. |
+| `open` | Opens the dashboard in your browser. `--browser <app>` chooses another one, by name or path. |
 | `status` | Says whether it is running, and what is connected. |
 | `qr` | Shows the phone pairing code in the terminal. |
 | `test [message]` | Sends a test message, as if it came from the phone. |
@@ -349,6 +364,8 @@ Windows, `~/.config/otp-bridge` on Linux.
   dashboard and the toolbar popup warn when the number has changed.
 - An iPhone does not pick up a text that has no space in it, such as a text that is only the code.
   An automation built by hand only forwards messages that contain the words you set up.
+- Codes from WhatsApp come from the notification on the iPhone, because WhatsApp hides most of them on
+  a computer. A chat that is muted or open on the phone may not send one, and then nothing arrives.
 - Codes from Gmail are read from the short preview Gmail gives of each unread conversation. A code
   further down a long email is not found, and neither is one in mail that skips the inbox. When an
   older unread code hides a new one, the new email is opened to read it; see
@@ -367,16 +384,16 @@ push and pull request; the badge at the top of this page shows the latest result
 
 | Part | How it was checked |
 | --- | --- |
-| Finding the code in a message | 192 sample messages in English, Arabic and 19 other languages; 39 of them are messages that must be ignored |
-| The companion | Automated tests of every route, including the security rules, with Node.js 22. One test in a real browser checks that a long message stays inside its card on the dashboard |
+| Finding the code in a message | 199 sample messages in English, Arabic and 19 other languages; 41 of them are messages that must be ignored |
+| The companion | Automated tests of every route, including the security rules, with Node.js 22. Two tests in a real browser check the dashboard: that a long message stays inside its card, and that Firefox is shown its own steps first |
 | The extension in Chromium | 37 tests in a real browser: plain fields, split boxes, real React forms, a bank page in a frame, pop-up dialogs, right-to-left pages, pages that must be left alone, and pages that try to read or guess the code |
 | Codes from Gmail | Automated tests with a stand-in for Gmail, one of them in a real browser: the switch, an email arriving, the code offered and filled in. It has been used with one real Gmail account, in Arc, and how Gmail lists conversations was measured there with test emails. The rule that compares Gmail's count before and after an email arrives was run there as well: a code in a conversation of its own was offered 5 seconds after the email arrived, and a second code that joined that conversation while the first was unread was left alone. With the first email archived unread, Gmail listed the second as a new conversation under the first one's words; that is the first case under "It can offer an older code". Marking code emails read was tried on that account (Conversation view off): the background tab opened and Gmail marked the email it opened read, but only that one, so an older unread code stayed in front. Reading a hidden code in the background tab was added after this. On the same account, in Ardia, a tab opened that way showed the text of the right email within six seconds. A real code hidden behind an older one was then offered 9 seconds after it reached Gmail. The inbox page that is kept open in the background was added after that to make this quicker. A real code that joined a conversation with an older unread code in it was then offered 3.3 seconds after it reached Gmail. That is one measurement on one account |
 | Firefox | Not run. The extension is written to the cross-browser rules but has not been loaded in Firefox |
 | Windows and macOS | The launch scripts and start at login run on Windows and macOS build machines. The companion has been used on one Mac. It has not been used on a real Windows PC |
-| The Mac app | Its Node.js (24.24.0, signed again with fewer permissions) passes the unit tests and the browser tests on an Apple silicon Mac. Installing with it is run on Apple silicon and Intel build machines: over a copy set up from the download, and again over its own running copy. It has been installed once on a Mac in daily use, over a copy run by Node.js from nvm, from the command line rather than from the window. On that Mac its window was also clicked through, with mouse clicks sent to it by a test program, through a real install; each screen was drawn and looked at, and its sounds load. Nobody has yet heard the sounds, used the window by hand, or opened the app after downloading it |
-| The Windows app | Built on a Windows build machine (Windows Server 2025, without a graphics card) for every pull request, where its Node.js (24.24.0) passes the unit tests. There its window is clicked through a first install, by a script that presses its buttons the way a screen reader finds them, and a picture of each screen is kept. It then installs without its window over a copy set up from the download, and again over its own running copy, and a test code arrives. Its own tests also click through the window, on Windows and on a Mac. It has not been used on a real Windows PC or on Windows on Arm, nobody has heard its sounds, and nobody has opened it after downloading it, so SmartScreen's warning has not been seen |
+| The Mac app | Its Node.js (24.24.0, signed again with fewer permissions) passes the unit tests and the browser tests on an Apple silicon Mac. Installing with it is run on Apple silicon and Intel build machines: over a copy set up from the download, and again over its own running copy. It has been installed once on a Mac in daily use, over a copy run by Node.js from nvm, from the command line rather than from the window. On that Mac its window was also clicked through, with mouse clicks sent to it by a test program, through a real install; each screen was drawn and looked at, and its sounds load. The choice of browser was added after that, and clicked through the same way with a test copy of OTP Bridge: the browser that was picked, a stand-in, received the dashboard's address. Nobody has yet heard the sounds, used the window by hand, or opened the app after downloading it |
+| The Windows app | Built on a Windows build machine (Windows Server 2025, without a graphics card) for every pull request, where its Node.js (24.24.0) passes the unit tests. There its window is clicked through a first install, by a script that presses its buttons the way a screen reader finds them, and a picture of each screen is kept. It then installs without its window over a copy set up from the download, and again over its own running copy, and a test code arrives. Its own tests also click through the window, on Windows and on a Mac, with a made-up list of browsers to choose from. It has not been used on a real Windows PC or on Windows on Arm, nobody has heard its sounds, and nobody has opened it after downloading it, so SmartScreen's warning has not been seen |
 | Android | Not run on a phone. The steps follow published guides for the forwarding apps; the companion is tested with the requests these send (JSON, form fields, plain text) |
-| The iPhone shortcut | Built and signed on a Mac with Apple's tool; tests check what it contains and that the companion serves it. An earlier version, without the check on the phone, was added and used on one iPhone. The current version, with the check and the single automation, has not been tried on a phone |
+| The iPhone shortcut | Built and signed on a Mac with Apple's tool; tests check what it contains and that the companion serves it. An earlier version, without the check on the phone, was added and used on one iPhone. WhatsApp's notifications were passed on by it on one iPhone, with the automation for them added by hand. Apple's own Shortcuts code on a Mac reads the signed file and finds that automation in it, complete. The version that brings the automation with it has not been added on a phone yet |
 
 ## If something does not work
 

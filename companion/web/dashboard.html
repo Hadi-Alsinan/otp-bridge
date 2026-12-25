@@ -33,8 +33,8 @@
     </div>
     <div class="codes" id="codes"></div>
     <div class="empty" id="codes-empty">
-      No codes yet. When a verification code arrives on your phone, it appears here and next to the
-      code box on the website you are signing in to.
+      No codes yet. When a verification code arrives by text or on WhatsApp, it appears here and next to
+      the code box on the website you are signing in to.
     </div>
   </section>
 
@@ -44,15 +44,16 @@
       <span class="state" id="state-browser">Not connected</span>
     </summary>
     <div class="step-body">
-      <p class="lead">The extension shows the code under the box on the website and fills it in when you click it.</p>
+      <p class="lead">The extension shows the code under the box on the website and fills it in when you click it.
+        Add it to the browser this page is open in.</p>
       <div class="tabs" role="tablist" data-tabs="browser">
-        <button class="small" role="tab" data-tab="chromium" aria-selected="true">Chrome, Edge, Brave</button>
+        <button class="small" role="tab" data-tab="chromium" aria-selected="true">Chrome, Edge, Brave and others</button>
         <button class="small" role="tab" data-tab="firefox" aria-selected="false">Firefox</button>
         <button class="small" role="tab" data-tab="safari" aria-selected="false">Safari</button>
       </div>
       <div class="tab-panel" data-panel="chromium">
         <ol class="steps">
-          <li>Open <code>chrome://extensions</code> in a new tab (in Edge: <code>edge://extensions</code>).</li>
+          <li>Open <code>chrome://extensions</code> in a new tab of this browser (in Edge: <code>edge://extensions</code>).</li>
           <li>Turn on <strong>Developer mode</strong>.</li>
           <li>Click <strong>Load unpacked</strong> and choose this folder:
             <div class="copy-row"><code id="extension-path">the "extension" folder inside the OTP Bridge folder</code><button class="small" data-copy="#extension-path">Copy</button></div>
@@ -66,7 +67,10 @@
       <div class="tab-panel" data-panel="firefox" hidden>
         <ol class="steps">
           <li>Open <code>about:debugging#/runtime/this-firefox</code> in a new tab.</li>
-          <li>Click <strong>Load Temporary Add-on</strong> and choose the file <code>manifest.json</code> inside the extension folder.</li>
+          <li>Click <strong>Load Temporary Add-on</strong> and choose this file:
+            <div class="copy-row"><code id="manifest-path">the file "manifest.json" in the "extension" folder</code><button class="small" data-copy="#manifest-path">Copy</button></div>
+            <p class="hint" id="manifest-path-hidden" hidden>The window hides the Library folder. Click <strong>Copy</strong>, then in the window press <kbd>⌘</kbd> <kbd>Shift</kbd> <kbd>G</kbd>, paste, press Return and click <strong>Open</strong>.</p>
+          </li>
           <li>Come back to this page. It connects by itself within a few seconds.</li>
         </ol>
         <p class="hint spaced">Firefox removes temporary add-ons when it closes, so this has to be repeated after restarting Firefox.</p>
@@ -109,9 +113,9 @@
         </div>
       </div>
       <p class="hint spaced">
-        Any phone works with any computer. An iPhone sends matching messages with its built-in Shortcuts app;
-        an Android phone uses a message forwarding app. Nothing is sent to the internet, and only messages
-        that match your filter reach this computer.
+        Any phone works with any computer. An iPhone sends matching texts with its built-in Shortcuts app, and
+        codes from WhatsApp too on iOS 27 or newer; an Android phone sends texts with a message forwarding app.
+        Nothing is sent to the internet, and only messages that match your filter reach this computer.
       </p>
     </div>
   </details>
@@ -160,7 +164,7 @@
 
   <section class="card">
     <h2>Check a message</h2>
-    <p>Paste the text of an SMS to see which code OTP Bridge finds in it. Nothing is saved.</p>
+    <p>Paste a text or a WhatsApp message to see which code OTP Bridge finds in it. Nothing is saved.</p>
     <textarea id="check-text" class="spaced" placeholder="Your verification code is 482913" aria-label="Message text"></textarea>
     <div class="actions">
       <button id="check-run">Check</button>
