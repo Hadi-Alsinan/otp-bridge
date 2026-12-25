@@ -139,9 +139,14 @@
     $('#state-browser').className = 'state' + (ok ? ' ok' : '');
     $('#num-browser').className = 'num' + (ok ? ' done' : '');
     $('#num-browser').textContent = ok ? '✓' : '1';
-    if (state.extensionPath) $('#extension-path').textContent = state.extensionPath;
-    // The folder window in Chrome hides ~/Library, where an installed copy keeps the extension.
-    $('#extension-path-hidden').hidden = !(state.platform === 'darwin' && /\/Library\//.test(state.extensionPath || ''));
+    if (state.extensionPath) {
+      $('#extension-path').textContent = state.extensionPath;
+      $('#manifest-path').textContent = state.extensionPath + (state.platform === 'win32' ? '\\' : '/') + 'manifest.json';
+    }
+    // The window that opens hides ~/Library, where an installed copy keeps the extension.
+    var inLibrary = state.platform === 'darwin' && /\/Library\//.test(state.extensionPath || '');
+    $('#extension-path-hidden').hidden = !inLibrary;
+    $('#manifest-path-hidden').hidden = !inLibrary;
 
     var other = $('#browser-other');
     if (extensionMismatch && !ok) {
@@ -356,17 +361,22 @@
       return;
     }
     var tab = event.target.closest('[data-tab]');
-    if (tab) {
-      var group = tab.parentElement;
-      Array.prototype.forEach.call(group.querySelectorAll('[data-tab]'), function (other) {
-        other.setAttribute('aria-selected', String(other === tab));
-      });
-      var container = group.parentElement;
-      Array.prototype.forEach.call(container.querySelectorAll('[data-panel]'), function (panel) {
-        panel.hidden = panel.getAttribute('data-panel') !== tab.getAttribute('data-tab');
-      });
-    }
+    if (tab) showTab(tab);
   });
+
+  function showTab(tab) {
+    var group = tab.parentElement;
+    Array.prototype.forEach.call(group.querySelectorAll('[data-tab]'), function (other) {
+      other.setAttribute('aria-selected', String(other === tab));
+    });
+    var container = group.parentElement;
+    Array.prototype.forEach.call(container.querySelectorAll('[data-panel]'), function (panel) {
+      panel.hidden = panel.getAttribute('data-panel') !== tab.getAttribute('data-tab');
+    });
+  }
+
+  // The extension goes to the browser this page is open in, so Firefox gets its own steps first.
+  if (/\bFirefox\//.test(navigator.userAgent)) showTab($('[data-tab="firefox"]'));
 
   $('#copy-link').addEventListener('click', function () {
     if (!state) return;

@@ -121,7 +121,7 @@ async function refresh() {
   dot.title = `Connected to OTP Bridge ${status.version}`;
   $('#stale').hidden = !status.phone.hostStale;
   const phone = status.phone;
-  $('#phone-line').textContent = !phone.setupAt ? 'Phone: not set up yet. Open the dashboard to connect it.'
+  $('#phone-line').textContent = !phone.setupAt ? 'Phone: not set up yet. Connect it on the dashboard to get codes from texts and WhatsApp.'
     : phone.lastCodeAt ? `Phone: last code ${ago(phone.lastCodeAt, status.now)}.`
       : 'Phone: set up. Waiting for the next code.';
   renderCodes();
