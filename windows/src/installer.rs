@@ -21,6 +21,8 @@ use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use crate::browsers::Browser;
+
 pub struct Installer {
     /// Node.js, the companion and the extension, unpacked from this app for as long as it runs.
     pub unpacked: PathBuf,
@@ -160,12 +162,15 @@ impl Installer {
         self.wait_until_running(Duration::from_secs(30))
     }
 
-    pub fn open_dashboard(&self) -> Result<(), String> {
+    /// Opens the dashboard in `browser`, or in the default one.
+    pub fn open_dashboard(&self, browser: Option<&Browser>) -> Result<(), String> {
+        let cli = self.bundled_cli();
+        let mut args = vec![cli.as_os_str(), "open".as_ref()];
+        if let Some(browser) = browser {
+            args.extend(["--browser".as_ref(), browser.program.as_os_str()]);
+        }
         check(
-            self.run(
-                &self.bundled_node(),
-                &[self.bundled_cli().as_os_str(), "open".as_ref()],
-            ),
+            self.run(&self.bundled_node(), &args),
             "The dashboard could not be opened",
         )
     }

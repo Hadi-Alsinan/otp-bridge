@@ -34,6 +34,7 @@ Commands
 Options
   --port <number>       Port to listen on (default 4812; remembered)
   --no-open             Do not open the dashboard when starting
+  --browser <app>       With "open": the browser to use, by name or path
   --local-only          Listen on this computer only (the phone cannot connect)
   --visible             With "autostart on" on Windows: run in a minimised window
   --config-dir <path>   Where settings are kept
@@ -68,6 +69,8 @@ function parseArgs(argv) {
     else if (arg.startsWith('--port=')) opts.port = Number(arg.slice('--port='.length));
     else if (arg === '--config-dir') opts.configDir = valueOf(i += 1, '--config-dir');
     else if (arg.startsWith('--config-dir=')) opts.configDir = arg.slice('--config-dir='.length);
+    else if (arg === '--browser') opts.browser = valueOf(i += 1, '--browser');
+    else if (arg.startsWith('--browser=')) opts.browser = arg.slice('--browser='.length);
     else if (arg === '--no-open') opts.open = false;
     else if (arg === '--open') opts.open = true;
     else if (arg === '--local-only') opts.localOnly = true;
@@ -85,6 +88,31 @@ function parseArgs(argv) {
 
 function timestamp() {
   return new Date().toLocaleTimeString([], { hour12: false });
+}
+
+/**
+ * The program that opens `url` in the browser chosen with --browser: an app on
+ * a Mac ("Google Chrome", or the path of its .app), a program elsewhere.
+ */
+function chosenBrowser(url, browser, platform = process.platform) {
+  return platform === 'darwin' ? ['open', ['-a', browser, url]] : [browser, [url]];
+}
+
+/** Opens `url` in that browser, and says so when the browser could not be opened. */
+function openInChosenBrowser(url, browser) {
+  const [command, args] = chosenBrowser(url, browser);
+  const failed = (why) => new UserError(`${browser} could not be opened${why ? `: ${why}` : '.'}`);
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: 'ignore', detached: true });
+    child.on('error', (err) => reject(failed(err.message)));
+    if (process.platform === 'darwin') {
+      // "open" hands the address over and ends, with an error if there is no such app.
+      child.on('exit', (code) => (code === 0 ? resolve() : reject(failed())));
+    } else {
+      // This is the browser itself, which can stay open: only its start is waited for.
+      child.on('spawn', () => { child.unref(); resolve(); });
+    }
+  });
 }
 
 function openInBrowser(url, platform = process.platform) {
@@ -288,7 +316,9 @@ async function commandOpen(opts, out) {
   const { config } = context(opts);
   await requireRunning(config);
   out(dashboardUrl(config));
-  if (opts.open !== false) openInBrowser(dashboardUrl(config));
+  if (opts.open === false) return 0;
+  if (opts.browser) await openInChosenBrowser(dashboardUrl(config), opts.browser);
+  else openInBrowser(dashboardUrl(config));
   return 0;
 }
 
@@ -446,4 +476,4 @@ async function run(argv, out = (line) => console.log(line)) {
   }
 }
 
-module.exports = { run, parseArgs, probe, HELP, UserError };
+module.exports = { run, parseArgs, chosenBrowser, probe, HELP, UserError };

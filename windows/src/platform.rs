@@ -13,6 +13,7 @@ pub const FONT_FILES: [(&str, &str); 5] = [
 
 #[cfg(windows)]
 mod imp {
+    use crate::browsers::Listed;
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Graphics::Dwm::{
@@ -20,8 +21,9 @@ mod imp {
     };
     use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
     use windows_sys::Win32::System::Registry::{
-        RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD,
-        RRF_RT_REG_SZ,
+        RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW, HKEY,
+        HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD,
+        RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
@@ -115,6 +117,86 @@ mod imp {
         }
     }
 
+    /// A piece of text from the registry. An empty `name` is the key's own value.
+    fn text_in(root: HKEY, key: &str, name: &str) -> Option<String> {
+        let (key, name) = (wide(key), wide(name));
+        let mut value = [0u16; 2048];
+        let mut size = std::mem::size_of_val(&value) as u32;
+        let found = unsafe {
+            RegGetValueW(
+                root,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                null_mut(),
+                value.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        let length = (size as usize / 2).saturating_sub(1).min(value.len());
+        (found == 0).then(|| String::from_utf16_lossy(&value[..length]))
+    }
+
+    fn keys_in(root: HKEY, key: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut opened: HKEY = null_mut();
+        if unsafe { RegOpenKeyExW(root, wide(key).as_ptr(), 0, KEY_READ, &mut opened) } != 0 {
+            return names;
+        }
+        for index in 0.. {
+            let mut name = [0u16; 256]; // the longest a key's name can be
+            let mut length = name.len() as u32;
+            let found = unsafe {
+                RegEnumKeyExW(
+                    opened,
+                    index,
+                    name.as_mut_ptr(),
+                    &mut length,
+                    null(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+            if found != 0 {
+                break;
+            }
+            names.push(String::from_utf16_lossy(&name[..length as usize]));
+        }
+        unsafe { RegCloseKey(opened) };
+        names
+    }
+
+    /// The browsers installed for this user and for everyone, as Settings → Default apps knows them.
+    pub fn listed_browsers() -> Vec<Listed> {
+        const BROWSERS: &str = r"SOFTWARE\Clients\StartMenuInternet";
+        let mut listed = Vec::new();
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            for key in keys_in(root, BROWSERS) {
+                let key = format!(r"{BROWSERS}\{key}");
+                if let Some(command) = text_in(root, &format!(r"{key}\shell\open\command"), "") {
+                    let name = text_in(root, &key, "").unwrap_or_default();
+                    listed.push(Listed { name, command });
+                }
+            }
+        }
+        listed
+    }
+
+    /// The command that opens a web page in the default browser.
+    pub fn default_browser_command() -> Option<String> {
+        let kind = text_in(
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+            "ProgId",
+        )?;
+        text_in(
+            HKEY_CLASSES_ROOT,
+            &format!(r"{kind}\shell\open\command"),
+            "",
+        )
+    }
+
     pub fn font(file: &str) -> Option<Vec<u8>> {
         let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         std::fs::read(std::path::Path::new(&windows).join("Fonts").join(file)).ok()
@@ -176,6 +258,12 @@ mod imp {
         None
     }
     pub fn save_sounds_setting(_on: bool) {}
+    pub fn listed_browsers() -> Vec<crate::browsers::Listed> {
+        Vec::new()
+    }
+    pub fn default_browser_command() -> Option<String> {
+        None
+    }
     pub fn font(_file: &str) -> Option<Vec<u8>> {
         None
     }

@@ -1,6 +1,7 @@
 //! OTP Bridge for Windows: one file to download, which installs OTP Bridge
 //! with Node.js included, in a window like the Mac app's.
 
+pub mod browsers;
 pub mod guide;
 pub mod installer;
 pub mod payload;
@@ -9,6 +10,7 @@ pub mod sound;
 
 use std::sync::OnceLock;
 
+use browsers::Browser;
 use installer::{Installer, Status, Step};
 
 /// The installer for this PC, with what this app carries unpacked the first time it is needed.
@@ -56,7 +58,10 @@ impl guide::Backend for ThisPc {
     fn install(&self, step: &mut dyn FnMut(Step)) -> Result<(), String> {
         self.installer()?.install(step)
     }
-    fn open_dashboard(&self) -> Result<(), String> {
-        self.installer()?.open_dashboard()
+    fn browsers(&self) -> Vec<Browser> {
+        browsers::on_this_pc()
+    }
+    fn open_dashboard(&self, browser: Option<&Browser>) -> Result<(), String> {
+        self.installer()?.open_dashboard(browser)
     }
 }

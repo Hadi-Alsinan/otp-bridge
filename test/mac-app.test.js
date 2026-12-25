@@ -8,7 +8,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { parseArgs } = require('../companion/lib/main');
 const { LABEL, createAutostart } = require('../companion/lib/autostart');
 const { defaultConfigDir } = require('../companion/lib/config');
 
@@ -28,6 +31,48 @@ test('the app looks for the same login item and settings folder as the companion
   assert.equal(path.relative(settings, paths.installDir), 'app');
   assert.ok(installer.includes('settings.appendingPathComponent("app", isDirectory: true)'),
     'Installer.swift should read the installed version from the folder start at login copies into');
+});
+
+test('the app opens the dashboard in the chosen browser with an option the companion has', () => {
+  const [, option] = /\["(--[a-z]+)", \$0\.app\.path\]/.exec(installer);
+  assert.equal(parseArgs(['open', option, '/Applications/Arc.app']).browser, '/Applications/Arc.app');
+});
+
+test('the app offers the browsers the extension works in, the default one first', (t) => {
+  if (process.platform !== 'darwin') {
+    t.skip('Swift for the Mac is only on a Mac');
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'otp-bridge-browsers-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // [identifier, name, whether its files say it is built on Chromium]
+  const found = [
+    ['org.mozilla.firefox', 'Firefox', false],
+    ['com.vivaldi.Vivaldi', 'Vivaldi', false],
+    ['com.google.Chrome.canary', 'Google Chrome Canary', false],
+    ['com.google.Chrome', 'Google Chrome', true],
+    ['com.google.Chrome', 'Google Chrome', true],
+    ['company.thebrowser.Browser', 'Arc', false],
+    ['com.example.newcomer', 'Newcomer', true],
+    ['com.apple.Safari', 'Safari', false],
+    ['com.google.chrome.for.testing', 'Google Chrome for Testing', true],
+  ];
+  fs.writeFileSync(path.join(dir, 'main.swift'), `import Foundation
+let found: [Browsers.Found] = [${found.map(([id, name, chromium]) => `
+  .init(id: "${id}", name: "${name}", app: URL(fileURLWithPath: "/Applications/${name}.app"), chromium: ${chromium})`).join(',')}
+]
+for standard in ["com.vivaldi.Vivaldi", "com.apple.Safari", "org.mozilla.firefox"] {
+  print(Browsers.choices(from: found, defaultID: standard).map { $0.name + ($0.note == nil ? "" : "*") }.joined(separator: ", "))
+}
+`);
+  const program = path.join(dir, 'choices');
+  execFileSync('xcrun', ['swiftc', '-swift-version', '5', '-o', program, path.join(dir, 'main.swift'), path.join(mac, 'Sources', 'Browsers.swift')]);
+  // A star marks a browser with something to say about it: it is the default one, or it is Firefox.
+  assert.deepEqual(execFileSync(program, { encoding: 'utf8' }).trim().split('\n'), [
+    'Vivaldi*, Arc, Google Chrome, Google Chrome Canary, Newcomer, Firefox*',
+    'Arc, Google Chrome, Google Chrome Canary, Newcomer, Vivaldi, Firefox*',
+    'Arc, Google Chrome, Google Chrome Canary, Newcomer, Vivaldi, Firefox*',
+  ]);
 });
 
 test('the bundled Node.js asks only for what Apple notarizes', () => {

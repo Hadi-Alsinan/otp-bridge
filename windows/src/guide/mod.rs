@@ -8,6 +8,7 @@ mod view;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
+use crate::browsers::Browser;
 use crate::installer::{is_newer, Status, Step};
 use crate::sound::Sound;
 
@@ -19,7 +20,9 @@ pub trait Backend: Send + Sync {
     /// Looks at this PC (unpacking what it needs first).
     fn status(&self) -> Result<Status, String>;
     fn install(&self, step: &mut dyn FnMut(Step)) -> Result<(), String>;
-    fn open_dashboard(&self) -> Result<(), String>;
+    /// The browsers the extension can go to, the default one first.
+    fn browsers(&self) -> Vec<Browser>;
+    fn open_dashboard(&self, browser: Option<&Browser>) -> Result<(), String>;
 }
 
 /// The window's screens, in order.
@@ -27,11 +30,12 @@ pub trait Backend: Send + Sync {
 pub enum Screen {
     Welcome,
     Install,
+    Browser,
     Done,
 }
 
 impl Screen {
-    pub const COUNT: usize = 3;
+    pub const COUNT: usize = 4;
 
     fn index(self) -> usize {
         self as usize
@@ -39,7 +43,8 @@ impl Screen {
     fn next(self) -> Option<Screen> {
         match self {
             Screen::Welcome => Some(Screen::Install),
-            Screen::Install => Some(Screen::Done),
+            Screen::Install => Some(Screen::Browser),
+            Screen::Browser => Some(Screen::Done),
             Screen::Done => None,
         }
     }
@@ -47,7 +52,8 @@ impl Screen {
         match self {
             Screen::Welcome => None,
             Screen::Install => Some(Screen::Welcome),
-            Screen::Done => Some(Screen::Install),
+            Screen::Browser => Some(Screen::Install),
+            Screen::Done => Some(Screen::Browser),
         }
     }
 }
@@ -92,6 +98,10 @@ pub struct Shared {
     /// None while this PC is being checked.
     pub situation: Option<Situation>,
     pub install: InstallState,
+    /// The browsers the extension can go to.
+    pub browsers: Vec<Browser>,
+    /// Which of them was chosen. The first one is, to begin with.
+    pub chosen: usize,
     /// Something did not work outside the install: the check, or opening the dashboard.
     pub problem: Option<String>,
     /// The dashboard is open, so the window closes.
@@ -123,6 +133,12 @@ pub struct Guide {
     view: view::ViewState,
 }
 
+impl Shared {
+    pub fn browser(&self) -> Option<&Browser> {
+        self.browsers.get(self.chosen)
+    }
+}
+
 impl Guide {
     pub fn new(ctx: &egui::Context, backend: Arc<dyn Backend>, options: Options) -> Guide {
         let guide = Guide {
@@ -131,6 +147,8 @@ impl Guide {
             shared: Arc::new(Mutex::new(Shared {
                 situation: None,
                 install: InstallState::Idle,
+                browsers: Vec::new(),
+                chosen: 0,
                 problem: None,
                 finished: false,
             })),
@@ -179,8 +197,10 @@ impl Guide {
     fn check(&self) {
         let bundled = self.bundled_version.clone();
         self.spawn(move |backend, shared| {
+            let browsers = backend.browsers();
             let result = backend.status();
             let mut shared = lock(shared);
+            shared.browsers = browsers;
             match result {
                 Ok(status) => shared.situation = Some(Situation::from(&status, &bundled)),
                 Err(problem) => shared.problem = Some(problem),
@@ -254,11 +274,24 @@ impl Guide {
         });
     }
 
-    /// Opens the dashboard in the browser, then closes the window.
+    pub fn choose(&mut self, browser: usize) {
+        let mut shared = self.shared();
+        if browser < shared.browsers.len() && browser != shared.chosen {
+            shared.chosen = browser;
+            Sound::Tick.play();
+        }
+    }
+
+    /// Opens the dashboard in the browser, then closes the window. After an
+    /// install that is the browser that was chosen: the extension is added from there.
     pub fn open_dashboard(&mut self) {
         self.shared().problem = None;
-        self.spawn(|backend, shared| {
-            let result = backend.open_dashboard();
+        let browser = match self.screen {
+            Screen::Done => self.shared().browser().cloned(),
+            _ => None,
+        };
+        self.spawn(move |backend, shared| {
+            let result = backend.open_dashboard(browser.as_ref());
             let mut shared = lock(shared);
             match result {
                 Ok(()) => shared.finished = true,
@@ -289,7 +322,7 @@ impl WelcomeWords {
             None | Some(Situation::Fresh) => WelcomeWords {
                 eyebrow: "WELCOME TO OTP BRIDGE".into(),
                 headline: "Codes from your phone,\nready to fill in.",
-                body: "The codes that reach your phone or Gmail appear in your browser, and one click fills them in. Setting it up takes two minutes.".into(),
+                body: "Codes that arrive by text, WhatsApp or Gmail appear in your browser, and one click fills them in. Setting it up takes two minutes.".into(),
             },
             Some(Situation::Update { from }) => WelcomeWords {
                 eyebrow: format!("OTP BRIDGE {bundled}"),
@@ -299,7 +332,7 @@ impl WelcomeWords {
             Some(Situation::Installed(version)) => WelcomeWords {
                 eyebrow: format!("OTP BRIDGE {version}"),
                 headline: "Already installed,\nand running.",
-                body: "It starts by itself when you log in. The dashboard has the rest: the extension, your phone and Gmail.".into(),
+                body: "It starts by itself when you log in. The dashboard has the rest: the extension, texts, WhatsApp and Gmail.".into(),
             },
             Some(Situation::Stopped(version)) => WelcomeWords {
                 eyebrow: format!("OTP BRIDGE {version}"),

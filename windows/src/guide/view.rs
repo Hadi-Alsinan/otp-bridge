@@ -21,6 +21,8 @@ use crate::installer::Step;
 pub const SIZE: Vec2 = vec2(760.0, 500.0);
 pub const WINDOW_RGB: u32 = 0x18191D;
 const FOOTER: f32 = 76.0;
+/// Four rows of two fit above the footer.
+const BROWSERS_SHOWN: usize = 8;
 
 const fn hex(value: u32) -> Color32 {
     Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
@@ -202,6 +204,7 @@ enum Action {
     Back,
     Go(Screen),
     Install,
+    Choose(usize),
     OpenDashboard,
     ToggleSound,
     Close,
@@ -264,6 +267,7 @@ impl Guide {
                 true,
             )),
         ];
+        let mut actions = Vec::new();
         for (screen, appeared, opacity, dx, current) in screens.into_iter().flatten() {
             let mut faded = painter.clone();
             faded.multiply_opacity(opacity.clamp(0.0, 1.0));
@@ -284,10 +288,10 @@ impl Guide {
                 appeared,
                 &shared,
                 current,
+                &mut actions,
             );
         }
 
-        let mut actions = Vec::new();
         self.footer(ui, &painter, area, &shared, &mut actions);
         self.speaker(ui, &painter, area, &mut actions);
         if !working && ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -299,6 +303,7 @@ impl Guide {
                 Action::Back => self.back(),
                 Action::Go(screen) => self.go(screen),
                 Action::Install => self.run_install(),
+                Action::Choose(browser) => self.choose(browser),
                 Action::OpenDashboard => self.open_dashboard(),
                 Action::ToggleSound => self.toggle_sound(),
                 Action::Close => ctx.send_viewport_cmd(ViewportCommand::Close),
@@ -330,10 +335,12 @@ impl Guide {
         appeared: Instant,
         shared: &Shared,
         current: bool,
+        actions: &mut Vec<Action>,
     ) {
         match screen {
             Screen::Welcome => self.welcome(ui, painter, origin, appeared, shared, current),
             Screen::Install => self.install_screen(ui, painter, origin, shared, current),
+            Screen::Browser => self.browser_screen(ui, painter, origin, shared, current, actions),
             Screen::Done => self.done(ui, painter, origin, shared, current),
         }
     }
@@ -525,7 +532,98 @@ impl Guide {
         }
     }
 
-    // 3 · Done
+    // 3 · Browser
+
+    #[allow(clippy::too_many_arguments)]
+    fn browser_screen(
+        &self,
+        ui: &Ui,
+        painter: &Painter,
+        origin: Pos2,
+        shared: &Shared,
+        current: bool,
+        actions: &mut Vec<Action>,
+    ) {
+        let left = origin.x + 64.0;
+        let width = SIZE.x - 128.0;
+        let subtitle = if shared.browsers.is_empty() {
+            "No browser that can have the extension was found on this PC. Install Chrome, Edge or Brave, then open the dashboard in it."
+        } else {
+            "The extension goes there. The dashboard opens in it next, and shows how to add it."
+        };
+        let top = heading(
+            ui,
+            painter,
+            pos2(left, origin.y + 58.0),
+            width,
+            "Choose your browser.",
+            subtitle,
+            current,
+        ) + 24.0;
+        let tile = vec2((width - 10.0) / 2.0, 56.0);
+        for (i, browser) in shared.browsers.iter().take(BROWSERS_SHOWN).enumerate() {
+            let at = pos2(
+                left + (i % 2) as f32 * (tile.x + 10.0),
+                top + (i / 2) as f32 * (tile.y + 10.0),
+            );
+            let rect = Rect::from_min_size(at, tile);
+            let chosen = i == shared.chosen;
+            let mut lit = chosen;
+            if current {
+                let response = ui.interact(rect, Id::unique(("browser", i)), Sense::click());
+                let label = match browser.note {
+                    Some(note) => format!("{}, {note}", browser.name),
+                    None => browser.name.clone(),
+                };
+                response
+                    .widget_info(|| WidgetInfo::selected(Role::RadioButton, true, chosen, &label));
+                lit |= response.hovered() || response.has_focus();
+                if response.clicked() {
+                    actions.push(Action::Choose(i));
+                }
+            }
+            painter.rect(
+                rect,
+                CornerRadius::same(10),
+                if lit { CARD } else { ROW },
+                if chosen {
+                    Stroke::new(1.5, ACCENT)
+                } else {
+                    Stroke::new(1.0, CARD_LINE)
+                },
+                StrokeKind::Inside,
+            );
+
+            // The mark on the right: a ring, or a tick when chosen.
+            let mark = pos2(rect.max.x - 21.0, rect.center().y);
+            if chosen {
+                painter.circle_filled(mark, 8.5, ACCENT);
+                let tick = [vec2(-3.7, 0.2), vec2(-1.1, 2.8), vec2(3.8, -2.7)].map(|v| mark + v);
+                painter.add(egui::epaint::PathShape::line(
+                    tick.to_vec(),
+                    Stroke::new(1.8, TEXT),
+                ));
+            } else {
+                painter.circle_stroke(mark, 7.5, Stroke::new(1.3, KEY_LINE));
+            }
+
+            let text_left = rect.min.x + 16.0;
+            let text_width = mark.x - 16.0 - text_left;
+            let title = one_line(ui, &browser.name, ROW_TITLE, TEXT, text_width);
+            let note = browser
+                .note
+                .map(|note| one_line(ui, note, ROW_DETAIL, SECONDARY, text_width));
+            let title_height = title.size().y;
+            let height = title_height + note.as_ref().map_or(0.0, |note| 1.0 + note.size().y);
+            let text_top = rect.center().y - height / 2.0;
+            painter.galley(pos2(text_left, text_top), title, TEXT);
+            if let Some(note) = note {
+                painter.galley(pos2(text_left, text_top + title_height + 1.0), note, TEXT);
+            }
+        }
+    }
+
+    // 4 · Done
 
     fn done(&self, ui: &Ui, painter: &Painter, origin: Pos2, shared: &Shared, current: bool) {
         let left = origin.x + 64.0;
@@ -539,17 +637,19 @@ impl Guide {
             "OTP Bridge is running, and starts by itself when you log in.",
             current,
         ) + 24.0;
+        let extension = format!(
+            "To {}. The dashboard shows the folder to pick.",
+            shared
+                .browser()
+                .map_or("Chrome, Edge or Brave", |browser| browser.name.as_str())
+        );
         // Segoe MDL2 Assets: Puzzle, CellPhone, Mail.
         let rows = [
-            (
-                '\u{EA86}',
-                "Add the extension",
-                "To Chrome, Edge or Brave. The dashboard shows the folder to pick.",
-            ),
+            ('\u{EA86}', "Add the extension", extension.as_str()),
             (
                 '\u{E8EA}',
                 "Connect your phone",
-                "Scan the code on the dashboard with the phone's camera.",
+                "Scan the code on the dashboard. For texts, and WhatsApp on an iPhone.",
             ),
             (
                 '\u{E715}',
@@ -593,9 +693,16 @@ impl Guide {
             painter.galley(pos2(text_left, text_top + title_height + 1.0), detail, TEXT);
             y += 56.0 + 10.0;
         }
+        let walks = match shared.browser() {
+            Some(browser) => format!(
+                "The dashboard walks you through each one. It opens in {}.",
+                browser.name
+            ),
+            None => "The dashboard walks you through each one.".into(),
+        };
         let (note, colour) = match &shared.problem {
             Some(problem) => (problem.as_str(), ORANGE),
-            None => ("The dashboard walks you through each one.", SECONDARY),
+            None => (walks.as_str(), SECONDARY),
         };
         let note = layout(ui, note, NOTE, colour, width, false);
         if current {
@@ -632,6 +739,7 @@ impl Guide {
             Screen::Install if !working && shared.install != InstallState::Done => {
                 Some(("Back", Action::Back))
             }
+            Screen::Done if !shared.browsers.is_empty() => Some(("Back", Action::Back)),
             _ => None,
         };
         if let Some((label, action)) = link {
@@ -693,6 +801,7 @@ impl Guide {
                 InstallState::Done => ("Continue", Some(Action::Next), true, false),
                 InstallState::Failed(..) => ("Try again", Some(Action::Install), true, false),
             },
+            Screen::Browser => ("Continue", Some(Action::Next), true, false),
             Screen::Done => (
                 "Open the dashboard",
                 Some(Action::OpenDashboard),
@@ -790,6 +899,21 @@ fn layout(
     );
     job.wrap.max_width = wrap;
     job.halign = if centred { Align::Center } else { Align::LEFT };
+    ui.fonts_mut(|fonts| fonts.layout_job(job))
+}
+
+/// Lays out one line of text, cut short with "…" where it does not fit.
+fn one_line(ui: &Ui, text: &str, font: Font, colour: Color32, width: f32) -> Arc<Galley> {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.into(),
+        egui::TextFormat {
+            font_id: FontId::new(font.size, FontFamily::Name(font.weight.into())),
+            line_height: Some(font.line),
+            color: colour,
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     ui.fonts_mut(|fonts| fonts.layout_job(job))
 }
 

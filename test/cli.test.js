@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, execFile } = require('node:child_process');
 
-const { parseArgs, UserError } = require('../companion/lib/main');
+const { parseArgs, chosenBrowser, UserError } = require('../companion/lib/main');
 
 const CLI = path.resolve(__dirname, '..', 'companion', 'cli.js');
 
@@ -72,10 +72,21 @@ test('arguments', () => {
   assert.deepEqual(parseArgs(['test', 'Your', 'code', 'is', '1234']).words, ['test', 'Your', 'code', 'is', '1234']);
   assert.equal(parseArgs(['--config-dir', '/tmp/x']).configDir, '/tmp/x');
   assert.equal(parseArgs(['--config-dir=/tmp/y']).configDir, '/tmp/y');
+  assert.deepEqual(parseArgs(['open', '--browser', '/Applications/Arc.app']), { words: ['open'], browser: '/Applications/Arc.app' });
+  assert.equal(parseArgs(['open', '--browser=Google Chrome']).browser, 'Google Chrome');
+  assert.throws(() => parseArgs(['open', '--browser']), UserError);
   assert.throws(() => parseArgs(['--port']), UserError);
   assert.throws(() => parseArgs(['--port', 'abc']), UserError);
   assert.throws(() => parseArgs(['--port', '80']), UserError);
   assert.throws(() => parseArgs(['--frobnicate']), UserError);
+});
+
+test('the chosen browser is given the address', () => {
+  const url = 'http://127.0.0.1:4812/?k=T';
+  assert.deepEqual(chosenBrowser(url, '/Applications/Arc.app', 'darwin'), ['open', ['-a', '/Applications/Arc.app', url]]);
+  const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+  assert.deepEqual(chosenBrowser(url, edge, 'win32'), [edge, [url]]);
+  assert.deepEqual(chosenBrowser(url, 'chromium', 'linux'), ['chromium', [url]]);
 });
 
 test('help, version and mistakes', async (t) => {
@@ -135,6 +146,10 @@ test('start, status, test, a second start, stop', async (t) => {
 
   const open = await cli(home, ['open', '--no-open']);
   assert.equal(open.stdout.trim(), `http://127.0.0.1:${port}/?k=${config.localToken}`);
+
+  const missing = await cli(home, ['open', '--browser', path.join(home, 'No Such Browser.app')]);
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /No Such Browser\.app could not be opened/);
 
   const reset = await cli(home, ['reset-phone']);
   assert.equal(reset.code, 0);
