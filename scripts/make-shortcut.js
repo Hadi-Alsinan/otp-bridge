@@ -11,6 +11,10 @@
  * message first and only passes on those that could hold a code. A text
  * without a digit in it never leaves the phone.
  *
+ * The shortcut brings a second automation with it, for WhatsApp's
+ * notifications (iOS 27 or newer). iOS adds it switched off, and only the
+ * owner of the phone can switch it on.
+ *
  * iOS only imports shortcut files that Apple has signed, and the signing tool
  * exists only on a Mac. Run `npm run shortcut` on a Mac that is signed in to
  * iCloud after changing anything here; the signed file is kept in the
@@ -34,6 +38,7 @@ const SEND_ACTION = 'B1F0A1C2-6C5E-4E0B-9C59-0A7E5D1C0002';
 const CHECK_ACTION = 'B1F0A1C2-6C5E-4E0B-9C59-0A7E5D1C0003';
 const IF_GROUP = 'B1F0A1C2-6C5E-4E0B-9C59-0A7E5D1C0004';
 const END_IF_ACTION = 'B1F0A1C2-6C5E-4E0B-9C59-0A7E5D1C0005';
+const WHATSAPP_TRIGGER = 'B1F0A1C2-6C5E-4E0B-9C59-0A7E5D1C0006';
 
 /**
  * A message is passed on only when this finds something in it. It is written
@@ -65,8 +70,8 @@ const ACTIONS = [
   {
     WFWorkflowActionIdentifier: 'is.workflow.actions.comment',
     WFWorkflowActionParameters: {
-      WFCommentActionText: 'Passes a text message on to OTP Bridge on your computer, if it has a number in it. '
-        + 'A Message automation runs this for you. '
+      WFCommentActionText: 'Passes a text message or a WhatsApp notification on to OTP Bridge on your computer, '
+        + 'if it has a number in it. Automations run this for you. '
         + 'If the computer gets a new address, replace the one in the Text box below.',
     },
   },
@@ -127,6 +132,22 @@ const ACTIONS = [
   },
 ];
 
+/**
+ * "When I receive a notification from WhatsApp". The shortcut is then given the
+ * notification, which it reads as the sender's name and the message under it.
+ */
+const TRIGGERS = [
+  {
+    WFTriggerIdentifier: 'WFNotificationTrigger',
+    WFTriggerUUID: WHATSAPP_TRIGGER,
+    WFTriggerSerializedParameters: {
+      SelectedApps: [
+        { BundleIdentifier: 'net.whatsapp.WhatsApp', Name: 'WhatsApp', TeamIdentifier: '57T9237FN3' },
+      ],
+    },
+  },
+];
+
 const ADDRESS_ACTION_INDEX = ACTIONS.findIndex((a) => a.WFWorkflowActionParameters.UUID === ADDRESS_ACTION);
 
 function shortcutDefinition() {
@@ -155,6 +176,7 @@ function shortcutDefinition() {
       },
     ],
     WFWorkflowActions: ACTIONS,
+    WFWorkflowTriggers: TRIGGERS,
   };
 }
 

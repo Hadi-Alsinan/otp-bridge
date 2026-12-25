@@ -252,6 +252,11 @@ const SENTENCE_BREAK = /[.!?。！？؟…;][\s"'”’)\]]|[。！？]|\n/u;
 
 const URL_RE = /(?:https?:\/\/|www\.)\S+|(?<![\p{L}\p{N}@])(?:[a-z0-9-]+\.)+[a-z]{2,}\/\S*/giu;
 
+// WhatsApp writes bold as *text*, and its standard code message is
+// "*482913* is your verification code." A star on one side only is a masked
+// card number ("*1234"), so both are needed.
+const BOLD_CODE = /(?<![\p{L}\p{N}*•])\*((?=[A-Za-z]*\d)[A-Za-z0-9]{4,10}|\d{3}[- ]\d{3})\*(?![\p{L}\p{N}*•])/gu;
+
 // ---------------------------------------------------------------------------
 // Candidates
 // ---------------------------------------------------------------------------
@@ -423,7 +428,7 @@ const ACCEPT_SCORE = 40;
  *   `domain` is set when the message itself names the website the code is for.
  */
 function extractOtp(message) {
-  const text = normalizeText(message).trim();
+  const text = normalizeText(message).trim().replace(BOLD_CODE, '$1');
   if (!text || text.length > 4000) return null;
 
   // 1. The machine-readable last line defined for SMS autofill:
